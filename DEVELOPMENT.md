@@ -2,8 +2,10 @@
 
 ## Requirements
 
-* Node.js 18 or newer (22 recommended). No global packages, no TypeScript build
-  step, no bundler: the extension is loaded exactly as it sits in `extension/`.
+* Node.js 22 or newer. The bridge itself is plain ESM, but the tests (and any
+  Node-side client) use the global `WebSocket`, which Node has only from 22.
+  No global packages, no TypeScript build step, no bundler: the extension is
+  loaded exactly as it sits in `extension/`.
 * Chrome 116+ (the service worker uses `chrome.sidePanel` and `chrome.debugger`).
 
 ## First run

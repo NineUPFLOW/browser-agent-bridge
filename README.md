@@ -36,7 +36,7 @@ agent  →  Local Agent Protocol  →  transport  →  extension  →  Chrome  �
 ### С мостом (для CLI, SDK, MCP)
 
 ```bash
-npm install
+npm install         # нужен Node 22+
 npm run bridge      # 127.0.0.1:8765, печатает токен
 npm run doctor      # проверяет мост, расширение, content script, права
 ```

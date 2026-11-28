@@ -27,5 +27,11 @@ jobs:
           zip="dist/browser-agent-${version}.zip"
           sha=$(sha256sum "$zip" | cut -d' ' -f1)
           echo "$sha  $(basename "$zip")" > dist/SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" "$zip" dist/SHA256SUMS.txt \
-            --title "$GITHUB_REF_NAME" --generate-notes
+          # Re-running a workflow for an existing tag must not fail: create the
+          # release if it is missing, otherwise replace the assets.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$zip" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$zip" dist/SHA256SUMS.txt \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi

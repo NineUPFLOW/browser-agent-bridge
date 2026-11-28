@@ -13,8 +13,8 @@
     "icons": "node scripts/make-icons.mjs",
     "typecheck": "node scripts/typecheck.mjs",
     "lint": "node scripts/lint.mjs",
-    "test": "node --test 'test/*.test.mjs'",
-    "test:e2e": "node --test 'test/*.test.mjs'",
+    "test": "node scripts/test.mjs",
+    "test:e2e": "node scripts/test.mjs",
     "doctor": "node bin/agent-browser.mjs doctor",
     "package": "node scripts/pack.mjs",
     "package:browser": "node scripts/pack-browser.mjs",
@@ -25,7 +25,7 @@
     "jsdom": "^31.0.1"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "bin": {
     "agent-browser": "bin/agent-browser.mjs"

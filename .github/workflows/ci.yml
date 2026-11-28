@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['18', '20', '22']
+        # Node 22 is the floor: the test suites speak WebSocket, and that became
+        # a global in Node 22. Node 18/20 have no global and fail to import them.
+        node: ['22', '24']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

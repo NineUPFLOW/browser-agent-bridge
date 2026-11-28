@@ -29,5 +29,13 @@
 
 ## Если нужен терминал и MCP
 
-Для Claude Code, VS Code, Cursor и подобных есть отдельный мост: `npm run mcp` в полном архиве
-(`browser-agent-bridge-<версия>.zip`). Для чатов он не нужен.
+Для Claude Code, VS Code, Cursor и подобных нужен мост — он живёт в репозитории, отдельного
+архива с ним мы не выпускаем:
+
+```bash
+git clone https://github.com/NineUPFLOW/browser-agent-bridge
+cd browser-agent-bridge && npm install     # Node 22+
+npm run bridge                             # 127.0.0.1:8765
+```
+
+Для чатов это не нужно: там исполнение целиком внутри расширения.

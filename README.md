@@ -93,6 +93,8 @@ npm run lint        # секреты, манифест, паритет конт�
 npm run doctor      # живая проверка стека
 ```
 
+Пошагово, с готовой инструкцией для вставки в чат — [docs/USAGE.md](docs/USAGE.md).
+
 Документация: [ARCHITECTURE.md](ARCHITECTURE.md), [PROTOCOL.md](PROTOCOL.md),
 [API.md](API.md), [DEVELOPMENT.md](DEVELOPMENT.md), [TESTING.md](TESTING.md),
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [CHANGELOG.md](CHANGELOG.md).

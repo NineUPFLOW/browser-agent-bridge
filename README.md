@@ -86,45 +86,67 @@ node bridge/cli.mjs screenshot '{"fullPage": true}'   # сохранит .png в
 
 ## Как это работает для агента
 
-`read_page` возвращает Markdown, где каждый интерактивный элемент помечен номером:
+`read_page` отдаёт дерево доступности: строка на элемент, у интерактивных — ссылка `[ref_12]`.
+Тот же формат, что у Claude in Chrome, только без привязки к Claude.
 
-```markdown
-## Корзина
-
-| Товар | Цена |
-| Кроссовки | 7 990 ₽ |
-
-[button "Оформить заказ"](#14)
-[textbox "Промокод" placeholder="Введите код"](#15)
-[link "Вернуться в каталог" → /catalog](#16)
+```
+main
+  heading "Корзина"
+  list
+    listitem "Кроссовки — 7 990 ₽"
+  form
+    textbox "Промокод" placeholder="Введите код" [ref_15]
+    button "Оформить заказ" [ref_14]
+    link "Вернуться в каталог" → /catalog [ref_16]
 ```
 
-Номер — это стабильный указатель на элемент внутри текущего документа:
+Ссылка — стабильный указатель на элемент внутри текущего документа:
 
 ```json
-{"name": "type",   "args": {"ref": 15, "text": "SALE2026", "submit": true}}
-{"name": "click",  "args": {"ref": 14}}
+{"name": "form_input", "args": {"ref": "ref_15", "value": "SALE2026"}}
+{"name": "click",      "args": {"ref": "ref_14"}}
+{"name": "computer",   "args": {"action": "left_click", "coordinate": [220, 340]}}
 ```
 
-Номера живут, пока страница не перезагрузилась. Устаревший номер даёт `STALE_REF` — это сигнал
-вызвать `read_page` заново. Hover, ожидание, выбор в `<select>`, прокрутка и поиск по тексту
-(`find`) работают так же.
+Ссылки живут, пока документ не перезагрузился; устаревшая даёт `STALE_REF` — сигнал перечитать
+страницу. Клик по координатам (как у computer-use) работает через `screenshot` + `computer`, а
+виртуальный курсор показывает пользователю, куда именно попадёт клик.
 
-## Инструменты
+Флаги: `filter: "interactive"` — только кнопки и поля; `depth` — глубина; `ref_id` — поддерево;
+`format: "markdown"` — старый Markdown с таблицами и списками.
+
+## Инструменты (35)
 
 | Инструмент | Назначение |
 | --- | --- |
-| `status`, `tabs_list`, `tab_open`, `tab_close`, `tab_activate`, `tab_group` | вкладки и группы |
-| `navigate` | переход по адресу (понимает `example.com`, а фразу без точки превращает в поиск) |
-| `read_page`, `find` | чтение страницы, поиск элементов по тексту/роли |
-| `click`, `type`, `press_key`, `select_option`, `hover`, `scroll` | действия по номеру или CSS-селектору |
-| `wait_for` | ожидание текста/элемента (и его исчезновения) |
-| `screenshot` | снимок видимой области или всей страницы |
-| `page_logs` | консоль страницы и необработанные ошибки |
-| `eval` | JS на странице (можно выключить в настройках) |
-| `downloads`, `notify` | скачивания и уведомления пользователю |
+| `tabs_context`, `tabs_list`, `tabs_create`, `tabs_close`, `tabs_select`, `tab_group` | вкладки, группы (`tabs_context` сам создаёт группу для задачи) |
+| `navigate` | адрес или `back`/`forward`; `force` пробивает «Покинуть сайт?» |
+| `read_page`, `get_page_text`, `find` | дерево доступности, сплошной текст, поиск по описанию |
+| `click`, `form_input`, `type`, `press_key`, `select_option`, `hover`, `scroll`, `wait_for` | действия по ссылке или селектору |
+| `computer` | мышь и клавиатура по координатам: клики, двойной/тройной, правый, drag, колесо, `key`, `wait`, `zoom`, `screenshot` |
+| `browser_batch` | до 30 действий одним вызовом (одно подтверждение на пакет) |
+| `screenshot`, `zoom` | снимок страницы/области, увеличение мелкого текста |
+| `read_console_messages`, `read_network_requests`, `page_logs` | консоль, ошибки, запросы страницы |
+| `resize_window` | размер окна или эмуляция вьюпорта |
+| `upload_file` | подставить файл в `input[type=file]` |
+| `javascript_tool`, `eval` | JS на странице (отключается в настройках) |
+| `downloads`, `notify`, `status` | скачивания, уведомления, состояние |
 
-Всего 21 инструмент; точные схемы — `bridge/lib/tools.mjs` и `GET /v1/tools`.
+Точные схемы — `bridge/lib/tools.mjs`, `GET /v1/tools`, `node bridge/cli.mjs --list`.
+
+## Совместимость с Claude in Chrome
+
+Имена и параметры ключевых инструментов повторяют их контракт, поэтому готовые промпты и привычки
+агента переносятся: `read_page` (filter/depth/ref_id), `find`, `form_input` (ref + value),
+`computer` (action + coordinate), `tabs_context` (createIfEmpty), `tabs_create/tabs_close/tabs_select`,
+`navigate` (url/back/forward/force), `browser_batch` (actions), `zoom`, `resize_window`,
+`read_console_messages`, `read_network_requests`, `javascript_tool`, `upload_file`, `get_page_text`.
+Ссылки — тоже строки `ref_N`.
+
+Отличия по делу: у них всё работает только из аккаунта Claude через `api.anthropic.com`, здесь —
+MCP/HTTP/CLI для любой модели; у них `debugger` в обязательных правах, здесь он необязательный;
+у них запись GIF, интеграция с Google Meet, 20 языков интерфейса и корпоративные политики —
+этого нет (см. «Ограничения»).
 
 ## Безопасность
 
@@ -147,6 +169,12 @@ node bridge/cli.mjs screenshot '{"fullPage": true}'   # сохранит .png в
 * Долгие паузы бездействия усыпляют service worker; он переподключается по `chrome.alarms`
   (раз в 30 секунд) — первый вызов после сна может быть чуть медленнее.
 * `page_logs` видит консоль только с момента установки расширения (или перезагрузки вкладки).
+* `zoom` без отладки страниц режет снимок видимой области (через `OffscreenCanvas`), поэтому область
+  должна быть на экране; `left_click_drag` и `upload_file` по локальным путям без CDP не работают
+  и честно возвращают `DRAG_NEEDS_CDP` / `UPLOAD_NEEDS_CDP`.
+* `read_network_requests` берёт данные из Performance API: адрес, тип, длительность, размер —
+  но без заголовков и тел запросов.
+* Запись GIF-анимации (`gif_creator`) не реализована.
 
 ## Тесты
 
@@ -155,7 +183,7 @@ npm install   # только jsdom для тестов
 npm test
 ```
 
-64 проверки, без Chrome:
+88 проверок, без Chrome:
 
 * `test/extract.test.mjs` — как страница превращается в Markdown и номера (jsdom);
 * `test/content.test.mjs` — реальный content script: клики, ввод, select, ожидание, refs (jsdom);
@@ -163,7 +191,7 @@ npm test
   подтверждения, пауза, инъекция скрипта;
 * `test/bridge.test.mjs` — мост по HTTP/WebSocket/SSE и MCP end-to-end с поддельным расширением;
 * `test/contract.test.mjs` — манифест, права, отсутствие дрейфа между каталогом инструментов и
-  обработчиками.
+  обработчиками, отсутствие удалённого кода.
 
 Что тестами не покрыто: сам Chrome (события мыши, CDP, вкладки) — это проверяется руками по
 чек-листу ниже.

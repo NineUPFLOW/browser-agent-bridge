@@ -73,13 +73,13 @@ test('OH_PING reports the page', async () => {
 
 test('OH_EXTRACT returns markdown, refs and keeps refs stable', async () => {
   const { send } = loadPage(FORM_HTML);
-  const first = await send({ type: 'OH_EXTRACT', args: {} });
+  const first = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   assert.equal(first.ok, true);
-  assert.match(first.text, /\[button "Найти"\]\(#\d+\)/);
-  assert.match(first.text, /\[textbox "Поиск" placeholder="товар"\]\(#\d+\)/);
+  assert.match(first.text, /\[button "Найти"\]\(#ref_\d+\)/);
+  assert.match(first.text, /\[textbox "Поиск" placeholder="товар"\]\(#ref_\d+\)/);
   assert.ok(first.refs.length >= 4);
 
-  const second = await send({ type: 'OH_EXTRACT', args: {} });
+  const second = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   assert.deepEqual(
     second.refs.map((r) => r.ref),
     first.refs.map((r) => r.ref),
@@ -89,7 +89,7 @@ test('OH_EXTRACT returns markdown, refs and keeps refs stable', async () => {
 
 test('OH_CLICK fires a real mouse sequence on the element', async () => {
   const { win, send } = loadPage(FORM_HTML);
-  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const extracted = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   const button = extracted.refs.find((r) => r.name === 'Найти');
 
   const seen = [];
@@ -105,9 +105,9 @@ test('OH_CLICK fires a real mouse sequence on the element', async () => {
 
 test('OH_CLICK explains stale refs', async () => {
   const { win, send } = loadPage(FORM_HTML);
-  await send({ type: 'OH_EXTRACT', args: {} });
+  await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   win.document.getElementById('go').remove();
-  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const extracted = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   const res = await send({ type: 'OH_CLICK', args: { ref: 999 } });
   assert.equal(res.ok, false);
   assert.equal(res.error.code, 'STALE_REF');
@@ -132,7 +132,7 @@ test('OH_CLICK reports a bad selector instead of throwing', async () => {
 
 test('OH_TYPE sets the value and emits input/change', async () => {
   const { win, send } = loadPage(FORM_HTML);
-  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const extracted = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   const field = extracted.refs.find((r) => r.name === 'Поиск');
 
   const events = [];
@@ -151,7 +151,7 @@ test('OH_TYPE sets the value and emits input/change', async () => {
 
 test('OH_TYPE submits the form when asked', async () => {
   const { win, send } = loadPage(FORM_HTML);
-  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const extracted = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   const field = extracted.refs.find((r) => r.name === 'Поиск');
 
   let submitted = 0;
@@ -174,7 +174,7 @@ test('OH_TYPE refuses disabled fields', async () => {
 
 test('OH_SELECT picks an option by label', async () => {
   const { win, send } = loadPage(FORM_HTML);
-  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const extracted = await send({ type: 'OH_EXTRACT', args: { format: 'markdown' } });
   const select = extracted.refs.find((r) => r.role === 'select');
   const res = await send({ type: 'OH_SELECT', args: { ref: select.ref, label: 'Большой' } });
   assert.equal(res.ok, true);
@@ -245,4 +245,84 @@ test('unknown message types are ignored rather than answered', () => {
   const ret = listener({ type: 'OH_NOPE' }, {}, () => { answered = true; });
   assert.equal(ret, false);
   assert.equal(answered, false);
+});
+
+test('OH_EXTRACT defaults to the accessibility tree with ref_N labels', async () => {
+  const { send } = loadPage(FORM_HTML);
+  const res = await send({ type: 'OH_EXTRACT', args: {} });
+
+  assert.equal(res.ok, true);
+  assert.match(res.text, /^form$/m);
+  assert.match(res.text, /button "Найти"[^\n]*\[ref_\d+\]/);
+  assert.match(res.text, /textbox "Поиск"[^\n]*\[ref_\d+\]/);
+  assert.match(res.text, /option "Маленький" selected/);
+  assert.ok(!res.text.includes('](#'), 'tree output must not use markdown links');
+});
+
+test('OH_EXTRACT can focus a subtree and drop non-interactive nodes', async () => {
+  const { send } = loadPage(FORM_HTML);
+  const full = await send({ type: 'OH_EXTRACT', args: {} });
+  const button = full.refs.find((r) => r.name === 'Найти');
+
+  const focused = await send({ type: 'OH_EXTRACT', args: { ref_id: button.ref, filter: 'interactive' } });
+  assert.equal(focused.ok, true);
+  assert.equal(focused.text.trim(), focused.text.trim());
+  assert.ok(focused.text.length < full.text.length, 'subtree should be smaller than the page');
+
+  const interactiveOnly = await send({ type: 'OH_EXTRACT', args: { filter: 'interactive' } });
+  assert.ok(!interactiveOnly.text.includes('Готово к работе'), 'text nodes are filtered out');
+});
+
+test('OH_FORM_INPUT handles text, checkbox and select by ref', async () => {
+  const { win, send } = loadPage(FORM_HTML);
+  const extracted = await send({ type: 'OH_EXTRACT', args: {} });
+  const box = extracted.refs.find((r) => r.role === 'textbox');
+  const check = extracted.refs.find((r) => r.role === 'checkbox');
+  const select = extracted.refs.find((r) => r.role === 'select');
+
+  const typed = await send({ type: 'OH_FORM_INPUT', args: { ref: box.ref, value: 'мышь' } });
+  assert.equal(typed.ok, true);
+  assert.equal(win.document.querySelector('input[type=search]').value, 'мышь');
+
+  if (check) {
+    const toggled = await send({ type: 'OH_FORM_INPUT', args: { ref: check.ref, value: true } });
+    assert.equal(toggled.ok, true);
+    assert.equal(toggled.checked, true);
+  }
+
+  if (select) {
+    const chosen = await send({ type: 'OH_FORM_INPUT', args: { ref: select.ref, value: 'Большой' } });
+    assert.equal(chosen.ok, true);
+    assert.equal(chosen.value, 'l');
+    assert.equal(chosen.label, 'Большой');
+  }
+});
+
+test('OH_TEXT returns readable text without markup', async () => {
+  const { send } = loadPage(FORM_HTML);
+  const res = await send({ type: 'OH_TEXT', args: {} });
+  assert.equal(res.ok, true);
+  assert.match(res.text, /Готово к работе/);
+  assert.ok(!res.text.includes('<'), 'no tags in plain text');
+});
+
+test('OH_CLICK_AT clicks the element under the point and draws the cursor', async () => {
+  const { win, send } = loadPage(FORM_HTML);
+  const button = win.document.getElementById('go');
+  let clicked = 0;
+  button.addEventListener('click', () => { clicked += 1; });
+  win.document.elementFromPoint = () => button;
+
+  const res = await send({ type: 'OH_CLICK_AT', args: { x: 10, y: 20 } });
+  assert.equal(res.ok, true);
+  assert.equal(clicked, 1);
+  assert.ok(win.document.getElementById('__oh_cursor'), 'cursor overlay exists');
+});
+
+test('OH_CLICK_AT refuses points with nothing under them', async () => {
+  const { win, send } = loadPage(FORM_HTML);
+  win.document.elementFromPoint = () => null;
+  const res = await send({ type: 'OH_CLICK_AT', args: { x: 9999, y: 9999 } });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, 'NOT_FOUND');
 });

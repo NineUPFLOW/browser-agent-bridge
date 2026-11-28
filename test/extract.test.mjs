@@ -29,11 +29,11 @@ function render(html, opts = {}) {
 
 test('renders links with role, name, href and a ref', () => {
   const { res } = render('<nav><a href="/home">Главная</a></nav>');
-  assert.match(res.text, /\[link "Главная" → \/home\]\(#1\)/);
+  assert.match(res.text, /\[link "Главная" → \/home]\(#ref_1\)/);
   assert.equal(res.refs.length, 1);
   assert.deepEqual(
     { ref: res.refs[0].ref, role: res.refs[0].role, name: res.refs[0].name },
-    { ref: 1, role: 'link', name: 'Главная' }
+    { ref: 'ref_1', role: 'link', name: 'Главная' }
   );
 });
 
@@ -63,10 +63,10 @@ test('form controls expose role, label, value and state', () => {
       <button type="submit">Отправить</button>
     </form>
   `);
-  assert.match(res.text, /\[textbox "Email" placeholder="you@example\.com"\]\(#\d+\)/);
-  assert.match(res.text, /\[checkbox "Согласен с правилами" checked\]\(#\d+\)/);
-  assert.match(res.text, /\[select "Россия" value="США" options: Россия \| США\]\(#\d+\)/);
-  assert.match(res.text, /\[button "Отправить"\]\(#\d+\)/);
+  assert.match(res.text, /\[textbox "Email" placeholder="you@example\.com"]\(#ref_\d+\)/);
+  assert.match(res.text, /\[checkbox "Согласен с правилами" checked]\(#ref_\d+\)/);
+  assert.match(res.text, /\[select value="США" options: Россия \| США]\(#ref_\d+\)/);
+  assert.match(res.text, /\[button "Отправить"]\(#ref_\d+\)/);
 });
 
 test('skips hidden, aria-hidden and disabled content', () => {
@@ -80,8 +80,8 @@ test('skips hidden, aria-hidden and disabled content', () => {
   assert.ok(!res.text.includes('Скрытая ссылка'));
   assert.ok(!res.text.includes('Скрытая кнопка'));
   assert.ok(!res.text.includes('Скрытый абзац'));
-  assert.match(res.text, /\[button "Недоступная" disabled\]\(#\d+\)/);
-  assert.match(res.text, /\[link "Видимая" → \/visible\]\(#\d+\)/);
+  assert.match(res.text, /\[button "Недоступная" disabled]\(#ref_\d+\)/);
+  assert.match(res.text, /\[link "Видимая" → \/visible]\(#ref_\d+\)/);
 });
 
 test('tables and code blocks keep their shape', () => {
@@ -118,7 +118,7 @@ test('respects maxRefs', () => {
   const links = Array.from({ length: 20 }, (_, i) => `<a href="/p${i}">Ссылка ${i}</a>`).join(' ');
   const { res } = render(links, { maxRefs: 5 });
   assert.equal(res.refs.length, 5);
-  assert.ok(res.text.includes('(#?)'), 'elements beyond the cap get no usable ref');
+  assert.ok(res.text.includes('(#ref_?)'), 'elements beyond the cap get no usable ref');
 });
 
 test('refs stay stable across re-reads when the caller caches them', () => {
@@ -154,7 +154,7 @@ test('findMatches locates elements by text and role', () => {
   assert.equal(buttons.length, 1);
   assert.equal(buttons[0].name, 'Войти');
   assert.equal(buttons[0].role, 'button');
-  assert.equal(buttons[0].ref, 1);
+  assert.equal(buttons[0].ref, 'ref_1');
 
   const headings = OH.findMatches(win.document, win, 'вход в систему', { assignRef, role: 'heading' });
   assert.equal(headings.length, 1);
@@ -171,5 +171,88 @@ test('accessible names prefer aria-label over text', () => {
 
 test('non-interactive text keeps inline links readable', () => {
   const { res } = render('<p>Смотрите <a href="/docs">документацию</a> для деталей.</p>');
-  assert.match(res.text, /Смотрите \[link "документацию" → \/docs\]\(#1\) для деталей\./);
+  assert.match(res.text, /Смотрите \[link "документацию" → \/docs\]\(#ref_1\) для деталей\./);
+});
+
+function renderTree(html, opts = {}) {
+  const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
+  const win = dom.window;
+  win.__ohNoLayout = true;
+  let seq = 0;
+  const res = OH.extractTree(win.document, win, {
+    assignRef: () => ++seq,
+    filter: opts.filter,
+    depth: opts.depth,
+    maxChars: opts.maxChars ?? 20000,
+    root: opts.root === 'first-interactive'
+      ? dom.window.document.querySelector('[data-root]')
+      : null
+  });
+  return { dom, win, res };
+}
+
+const SHOP = `
+  <main>
+    <h1>Корзина</h1>
+    <ul>
+      <li>Кроссовки — 7990 ₽</li>
+      <li>Носки — 490 ₽</li>
+    </ul>
+    <form>
+      <label for="promo">Промокод</label>
+      <input id="promo" placeholder="Введите код">
+      <select id="ship">
+        <option value="pickup">Самовывоз</option>
+        <option value="courier" selected>Курьер</option>
+      </select>
+      <button>Оформить</button>
+    </form>
+    <img src="/logo.png" alt="Логотип">
+  </main>`;
+
+test('extractTree renders roles, names and ref_N handles', () => {
+  const { res } = renderTree(SHOP);
+
+  assert.match(res.text, /^main$/m);
+  assert.match(res.text, /^ {2}heading "Корзина"$/m);
+  assert.match(res.text, /^ {4}listitem "Кроссовки — 7990 ₽"$/m);
+  assert.ok(!res.text.includes('list "Кроссовки'), 'containers do not repeat their children text');
+  assert.match(res.text, /button "Оформить" \[ref_\d+\]/);
+  assert.match(res.text, /textbox "Промокод" placeholder="Введите код" \[ref_\d+\]/);
+  assert.match(res.text, /select value="Курьер" options: Самовывоз \| Курьер \[ref_\d+\]/);
+  assert.match(res.text, /^ {6}option "Курьер" selected$/m);
+  assert.match(res.text, /image "Логотип" src=\/logo\.png/);
+  assert.equal(res.refCount, 3);
+  assert.deepEqual(res.refs.map((r) => r.role), ['textbox', 'select', 'button']);
+});
+
+test('extractTree interactive filter keeps structure but drops prose', () => {
+  const { res } = renderTree(SHOP, { filter: 'interactive' });
+
+  assert.ok(!res.text.includes('Корзина'), 'headings are not interactive');
+  assert.ok(!res.text.includes('Кроссовки'), 'list items are not interactive');
+  assert.match(res.text, /button "Оформить"/);
+  assert.equal(res.refCount, 3);
+});
+
+test('extractTree honours depth and reports truncation', () => {
+  const shallow = renderTree(SHOP, { depth: 1 });
+  assert.ok(!shallow.res.text.includes('Оформить'), 'depth 1 stops above the form controls');
+  assert.match(shallow.res.text, /heading "Корзина"/, 'first-level nodes survive');
+
+  const wide = renderTree(Array.from({ length: 60 }, (_, i) => `<p>Абзац ${i}</p>`).join(''), { maxChars: 200 });
+  assert.ok(wide.res.text.length < 400);
+  assert.match(wide.res.text, /обрезано/);
+});
+
+test('extractTree can start from a subtree', () => {
+  const { win, res: full } = renderTree(`<div data-root><button>Внутри</button></div><button>Снаружи</button>`);
+  const inner = OH.extractTree(win.document, win, {
+    assignRef: (() => { let n = 100; return () => ++n; })(),
+    root: win.document.querySelector('[data-root]')
+  });
+
+  assert.match(inner.text, /Внутри/);
+  assert.ok(!inner.text.includes('Снаружи'));
+  assert.ok(full.text.includes('Снаружи'));
 });

@@ -56,6 +56,21 @@
     return href;
   }
 
+  /** Refs are strings in the `ref_N` form, the same shape Claude in Chrome uses. */
+  function refLabel(n) {
+    return 'ref_' + n;
+  }
+
+  /** Accepts 12, "12", "ref_12" or "#12". Returns a number or null. */
+  function parseRef(value) {
+    if (value == null || value === '') return null;
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value);
+    var m = /(\d+)\s*$/.exec(String(value).trim());
+    if (!m) return null;
+    var n = Number(m[1]);
+    return Number.isFinite(n) ? n : null;
+  }
+
   function styleOf(el, win) {
     try {
       return win.getComputedStyle(el);
@@ -127,9 +142,6 @@
       if (ph && clean(ph)) return clean(ph);
       if (tag === 'INPUT' && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
         return clean(el.value || el.getAttribute('value') || '');
-      }
-      if (tag === 'SELECT' && el.options && el.options.length) {
-        return clean(el.options[0].textContent);
       }
       return clean(el.getAttribute('name') || '');
     }
@@ -310,7 +322,8 @@
       var ref = refs.length < maxRefs ? assignRef(el) : null;
       if (ref != null) {
         refs.push({
-          ref: ref,
+          ref: refLabel(ref),
+          id: ref,
           role: info.role,
           name: info.name,
           tag: el.tagName.toLowerCase(),
@@ -321,7 +334,7 @@
       var token = '[' + info.role +
         (label ? ' "' + label + '"' : '') +
         (info.state ? ' ' + info.state : '') +
-        '](#' + (ref == null ? '?' : ref) + ')';
+        '](#' + (ref == null ? 'ref_?' : refLabel(ref)) + ')';
 
       if (isBlockLevel(el, win)) {
         flush();
@@ -489,6 +502,188 @@
     };
   }
 
+  var TREE_ROLES = {
+    H1: 'heading', H2: 'heading', H3: 'heading', H4: 'heading', H5: 'heading', H6: 'heading',
+    UL: 'list', OL: 'list', LI: 'listitem', DL: 'list', DT: 'term', DD: 'definition',
+    TABLE: 'table', TR: 'row', TD: 'cell', TH: 'columnheader',
+    IMG: 'image', P: 'paragraph', BLOCKQUOTE: 'blockquote', PRE: 'code', HR: 'separator',
+    FORM: 'form', NAV: 'navigation', MAIN: 'main', HEADER: 'banner', FOOTER: 'contentinfo',
+    ASIDE: 'complementary', FIGURE: 'figure', FIGCAPTION: 'caption', IFRAME: 'iframe',
+    DETAILS: 'group', SUMMARY: 'button'
+  };
+
+  var CONTAINER_ROLES = {
+    list: 1, table: 1, row: 1, form: 1, navigation: 1, main: 1, banner: 1,
+    contentinfo: 1, complementary: 1, region: 1, group: 1, figure: 1, definition: 1
+  };
+
+  function ownText(el) {
+    var s = '';
+    var kids = el.childNodes;
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].nodeType === 3) s += ' ' + kids[i].nodeValue;
+    }
+    return clean(s);
+  }
+
+  var INTERACTIVE_SEL = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],' +
+    '[contenteditable=""],[contenteditable=true],[tabindex]:not([tabindex="-1"])';
+
+  function hasInteractiveChild(el) {
+    try {
+      return !!el.querySelector(INTERACTIVE_SEL);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /**
+   * Accessibility-tree view: one node per line, refs as `[ref_12]`.
+   * Closer to what screen readers (and Claude in Chrome) consume than Markdown.
+   */
+  function extractTree(doc, win, opts) {
+    var o = opts || {};
+    var filter = o.filter === 'interactive' ? 'interactive' : 'all';
+    var maxDepth = o.depth == null ? 15 : o.depth;
+    var maxChars = o.maxChars == null ? 50000 : o.maxChars;
+    var maxNodes = o.maxNodes == null ? 4000 : o.maxNodes;
+    var assignRef = typeof o.assignRef === 'function' ? o.assignRef : function () { return null; };
+
+    var lines = [];
+    var refs = [];
+    var nodes = 0;
+    var chars = 0;
+    var truncated = false;
+
+    function push(text, depth) {
+      var line = '  '.repeat(depth) + text;
+      lines.push(line);
+      chars += line.length + 1;
+      if (chars > maxChars) truncated = true;
+    }
+
+    function describe(el, info, role, name) {
+      var parts = [role];
+      if (name) parts.push('"' + name.replace(/"/g, '\\"') + '"');
+
+      if (info) {
+        if (info.state) parts.push(info.state);
+        var type = el.getAttribute('type');
+        if (type && role !== 'checkbox' && role !== 'radio') parts.push('type=' + type);
+        var ph = el.getAttribute('placeholder');
+        if (ph && !(info.state && info.state.indexOf('placeholder=') >= 0)) {
+          parts.push('placeholder="' + clip(ph, 60) + '"');
+        }
+        var nm = el.getAttribute('name');
+        if (nm) parts.push('name=' + nm);
+      } else if (el.tagName === 'IMG') {
+        var src = el.getAttribute('src') || '';
+        if (src) parts.push('src=' + shortUrl(src));
+      } else if (el.tagName === 'IFRAME') {
+        var isrc = el.getAttribute('src') || '';
+        if (isrc) parts.push('src=' + shortUrl(isrc));
+      }
+
+      return parts.join(' ');
+    }
+
+    function visit(el, depth) {
+      if (truncated) return;
+      if (!el || el.nodeType !== 1) return;
+      if (SKIP_TAGS.has(el.tagName) && el.tagName !== 'IFRAME') return;
+      if (!isVisible(el, win)) return;
+
+      if (++nodes > maxNodes) {
+        truncated = true;
+        return;
+      }
+
+      var info = el.tagName === 'IFRAME' ? null : interactiveInfo(el, win);
+      var role = info ? info.role : (TREE_ROLES[el.tagName] || null);
+
+      var name = '';
+      if (info) name = info.name;
+      else if (role === 'heading' || role === 'cell' || role === 'columnheader' || role === 'listitem') {
+        name = clean(el.textContent);
+        if (!name) name = '';
+        if (!hasInteractiveChild(el)) name = name || ownText(el);
+        else name = ownText(el);
+      } else if (role) {
+        if (el.tagName === 'IMG') {
+          name = clean(el.getAttribute('alt') || el.getAttribute('title') || '');
+        } else if (!CONTAINER_ROLES[role]) {
+          name = ownText(el);
+          if (!name && !hasInteractiveChild(el)) name = clean(el.textContent);
+        }
+      }
+
+      var emitted = false;
+      if (info) {
+        var ref = refs.length < 2000 ? assignRef(el) : null;
+        if (ref != null) {
+          refs.push({
+            ref: refLabel(ref),
+            id: ref,
+            role: info.role,
+            name: info.name,
+            tag: el.tagName.toLowerCase(),
+            disabled: info.disabled
+          });
+        }
+        var line = describe(el, info, info.role, clip(info.name, 200)) +
+          (ref == null ? '' : ' [' + refLabel(ref) + ']');
+        push(line, depth);
+        emitted = true;
+
+        if (el.tagName === 'SELECT' && el.options) {
+          for (var i = 0; i < el.options.length && i < 100; i++) {
+            var opt = el.options[i];
+            push('option "' + clip(clean(opt.textContent), 80) + '"' + (opt.selected ? ' selected' : ''), depth + 1);
+          }
+          return;
+        }
+      } else if (role && filter === 'all') {
+        if (!(role === 'paragraph' && !name)) {
+          push(clip(describe(el, null, role, role === 'img' ? name : clip(name, 300)), 400), depth);
+          emitted = true;
+        }
+      } else if (!role) {
+        var text = ownText(el);
+        if (text) {
+          if (filter === 'all') push('text "' + clip(text, 300) + '"', depth);
+          return;
+        }
+      }
+
+      var next = emitted ? depth + 1 : depth;
+      if (next > maxDepth) return;
+
+      var kids = el.children || [];
+      for (var k = 0; k < kids.length; k++) {
+        if (truncated) return;
+        visit(kids[k], next);
+      }
+    }
+
+    var root = o.root || doc.body || doc.documentElement;
+    if (root) visit(root, 0);
+
+    var text = lines.join('\n');
+    if (truncated || text.length > maxChars) {
+      text = text.slice(0, maxChars).trimEnd() +
+        '\n… [обрезано: дерево больше ' + maxChars + ' символов, используйте depth/ref_id/filter]';
+    }
+
+    var refsOut = refs.slice(0, 400);
+    return {
+      text: text,
+      refs: refsOut,
+      refCount: refs.length,
+      refsTruncated: refs.length > refsOut.length,
+      stats: { nodes: nodes, chars: text.length }
+    };
+  }
+
   function findMatches(doc, win, query, opts) {
     var o = opts || {};
     var q = clean(query).toLowerCase();
@@ -539,7 +734,7 @@
     }
 
     return found.map(function (f) {
-      return { ref: f.ref, role: f.role, name: f.name, disabled: f.disabled };
+      return { ref: refLabel(f.ref), id: f.ref, role: f.role, name: f.name, disabled: f.disabled };
     });
   }
 
@@ -559,6 +754,7 @@
 
   root.OHExtract = {
     extract: extract,
+    extractTree: extractTree,
     findMatches: findMatches,
     centerPoint: centerPoint,
     isVisible: isVisible,
@@ -566,6 +762,8 @@
     interactiveInfo: interactiveInfo,
     roleOf: roleOf,
     clean: clean,
-    clip: clip
+    clip: clip,
+    refLabel: refLabel,
+    parseRef: parseRef
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

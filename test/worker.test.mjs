@@ -58,6 +58,7 @@ class FakeWebSocket {
 function createChromeMock(overrides = {}) {
   const calls = [];
   const listeners = { connect: [], message: [], alarm: [] };
+  const store = { settings: overrides.settings || {} };
 
   const chrome = {
     runtime: {
@@ -68,8 +69,13 @@ function createChromeMock(overrides = {}) {
     },
     storage: {
       local: {
-        get: async () => ({ settings: overrides.settings || {} }),
-        set: async (value) => { calls.push({ api: 'storage.set', value }); }
+        get: async (keys) => {
+          if (keys == null) return { ...store };
+          if (typeof keys === 'string') return { [keys]: store[keys] };
+          if (Array.isArray(keys)) return Object.fromEntries(keys.map((k) => [k, store[k]]));
+          return Object.fromEntries(Object.keys(keys).map((k) => [k, store[k] ?? keys[k]]));
+        },
+        set: async (value) => { Object.assign(store, value); calls.push({ api: 'storage.set', value }); }
       }
     },
     action: {
@@ -85,7 +91,8 @@ function createChromeMock(overrides = {}) {
       attach: async () => {},
       detach: async () => {},
       sendCommand: async () => ({}),
-      onDetach: { addListener: () => {} }
+      onDetach: { addListener: () => {} },
+      onEvent: { addListener: () => {}, removeListener: () => {} }
     },
     permissions: {
       contains: async () => !!overrides.debugger,
@@ -106,30 +113,42 @@ function createChromeMock(overrides = {}) {
       create: async ({ url }) => ({ ...TAB, id: 8, url }),
       update: async (id, props) => { calls.push({ api: 'tabs.update', id, props }); return { ...TAB, ...props }; },
       remove: async (id) => { calls.push({ api: 'tabs.remove', id }); },
+      goBack: async (id) => { calls.push({ api: 'tabs.goBack', id }); },
+      goForward: async (id) => { calls.push({ api: 'tabs.goForward', id }); },
       captureVisibleTab: async () => 'data:image/png;base64,AAAA',
       sendMessage: async (tabId, msg) => {
         calls.push({ api: 'tabs.sendMessage', tabId, type: msg.type });
         if (!overrides.contentReady) {
           throw new Error('Could not establish connection. Receiving end does not exist.');
         }
-        if (msg.type === 'OH_PING') return { ok: true, url: TAB.url, title: TAB.title };
+        if (msg.type === 'OH_PING') return { ok: true, url: TAB.url, title: TAB.title, dpr: 1 };
         if (msg.type === 'OH_EXTRACT') {
+          const tree = msg.args && msg.args.format === 'tree';
           return {
             ok: true,
             url: TAB.url,
             title: TAB.title,
-            text: '# Корзина\n\n[button "Оплатить"](#3)',
-            refs: [{ ref: 3, role: 'button', name: 'Оплатить', tag: 'button', disabled: false }],
+            text: tree
+              ? 'main\n  heading "Корзина"\n  button "Оплатить" [ref_3]'
+              : '# Корзина\n\n[button "Оплатить"](#ref_3)',
+            refs: [{ ref: 'ref_3', id: 3, role: 'button', name: 'Оплатить', tag: 'button', disabled: false }],
             refCount: 1,
             refsTruncated: false
           };
         }
+        if (msg.type === 'OH_CLICK_AT') return { ok: true, tag: 'button', x: msg.args.x, y: msg.args.y, ref: 'ref_3', url: TAB.url };
+        if (msg.type === 'OH_TEXT') return { ok: true, url: TAB.url, title: TAB.title, text: 'Корзина\nОплатить', truncated: false };
+        if (msg.type === 'OH_FORM_INPUT') return { ok: true, tag: 'input', value: msg.args.value };
+        if (msg.type === 'OH_NETWORK') return { ok: true, entries: [{ url: 'https://shop.test/api', type: 'fetch', ms: 12, bytes: 340, startMs: 5 }] };
+        if (msg.type === 'OH_UPLOAD') return { ok: true, count: 1, names: ['a.txt'] };
+        if (msg.type === 'OH_CURSOR') return { ok: true };
         if (msg.type === 'OH_CLICK') return { ok: true, tag: 'button', ref: msg.args.ref, navigated: false };
         if (msg.type === 'OH_POINT') return { ok: true, point: { x: 10, y: 20, width: 5, height: 5, inViewport: true, visible: true } };
         if (msg.type === 'OH_TYPE') return { ok: true, submitted: null, value: msg.args.text };
         return { ok: true };
       },
-      group: async ({ tabIds }) => { calls.push({ api: 'tabs.group', tabIds }); return 5; }
+      group: async ({ tabIds }) => { calls.push({ api: 'tabs.group', tabIds }); return 5; },
+      ungroup: async () => {}
     },
     scripting: {
       executeScript: async (opts) => {
@@ -350,4 +369,172 @@ test('screenshot falls back to the visible tab without debugger', async () => {
   assert.equal(result.result.dataUrl, 'data:image/png;base64,AAAA');
   assert.equal(result.result.fullPage, false);
   assert.ok(result.result.note.includes('Отладку страниц'));
+});
+
+test('read_page returns the accessibility tree by default and markdown on request', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'ask' }, contentReady: true });
+  const tree = await bridgeCall(worker.ws, 'read_page', {}, 'tree-1');
+  assert.equal(tree.result.format, 'tree');
+  assert.match(tree.result.text, /\[ref_3\]/);
+  assert.equal(tree.result.refs[0].ref, 'ref_3');
+
+  const md = await bridgeCall(worker.ws, 'read_page', { format: 'markdown' }, 'md-1');
+  assert.equal(md.result.format, 'markdown');
+  assert.match(md.result.text, /\(#ref_3\)/);
+});
+
+test('computer left_click clicks at the coordinate and reports the hit element', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'computer', { action: 'left_click', coordinate: [40, 60] });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.via, 'dom');
+  assert.equal(result.result.x, 40);
+  assert.equal(result.result.y, 60);
+  assert.equal(result.result.tag, 'button');
+
+  const cursor = worker.calls.filter((c) => c.type === 'OH_CURSOR');
+  assert.ok(cursor.length >= 1, 'the phantom cursor is moved before clicking');
+  const click = worker.calls.find((c) => c.type === 'OH_CLICK_AT');
+  assert.deepEqual([click.tabId, click.type], [TAB.id, 'OH_CLICK_AT']);
+});
+
+test('computer type focuses by coordinate, then types and can submit', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'computer', {
+    action: 'type',
+    coordinate: [10, 10],
+    text: 'мышь',
+    submit: true
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.via, 'dom');
+  assert.equal(result.result.text, 'мышь');
+  const typed = worker.calls.find((c) => c.type === 'OH_TYPE_ACTIVE');
+  assert.ok(typed, 'falls back to typing into the focused field');
+});
+
+test('computer wait, scroll and key map to the right primitives', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+
+  const waited = await bridgeCall(worker.ws, 'computer', { action: 'wait', duration: 60 }, 'w-1');
+  assert.equal(waited.result.waitedMs, 60);
+
+  const scrolled = await bridgeCall(worker.ws, 'computer', { action: 'scroll', scroll_direction: 'down', scroll_amount: 2 }, 's-1');
+  assert.equal(scrolled.result.direction, 'down');
+  assert.equal(scrolled.result.amount, 2);
+
+  const keyed = await bridgeCall(worker.ws, 'computer', { action: 'key', key: 'Enter' }, 'k-1');
+  assert.equal(keyed.ok, true);
+});
+
+test('computer rejects an unknown action instead of guessing', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'computer', { action: 'teleport' });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'UNKNOWN_ACTION');
+});
+
+test('computer refuses clicks without a coordinate', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'computer', { action: 'left_click' });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'BAD_COORDINATE');
+});
+
+test('browser_batch runs steps in order and stops on the first failure', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'browser_batch', {
+    actions: [
+      { tool: 'find', args: { query: 'оплатить' } },
+      { tool: 'nope', args: {} },
+      { tool: 'read_page', args: {} }
+    ]
+  });
+
+  assert.equal(result.result.ok, false);
+  assert.equal(result.result.results.length, 2, 'stops at the failing step');
+  assert.equal(result.result.results[0].ok, true);
+  assert.equal(result.result.results[1].error.code, 'UNKNOWN_TOOL');
+});
+
+test('browser_batch continues past errors when asked', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'browser_batch', {
+    continueOnError: true,
+    actions: [
+      { tool: 'nope' },
+      { tool: 'read_page', args: {} }
+    ]
+  });
+
+  assert.equal(result.result.results.length, 2);
+  assert.equal(result.result.results[1].ok, true);
+});
+
+test('tabs_context creates its own tab group once and reuses it', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+
+  const first = await bridgeCall(worker.ws, 'tabs_context', { createIfEmpty: true, title: 'Покупки' }, 'c-1');
+  assert.equal(first.ok, true);
+  assert.equal(first.result.created, true);
+  assert.equal(first.result.groupId, 5);
+  assert.ok(worker.calls.find((c) => c.api === 'storage.set' && c.value.agentGroupId === 5));
+
+  const second = await bridgeCall(worker.ws, 'tabs_context', { createIfEmpty: true }, 'c-2');
+  assert.equal(second.result.created, false, 'the stored group is reused');
+});
+
+test('form_input, get_page_text and read_network_requests reach the page', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+
+  const filled = await bridgeCall(worker.ws, 'form_input', { ref: 'ref_3', value: 'x', }, 'f-1');
+  assert.equal(filled.ok, true);
+  assert.equal(filled.result.value, 'x');
+
+  const text = await bridgeCall(worker.ws, 'get_page_text', {}, 't-1');
+  assert.match(text.result.text, /Корзина/);
+
+  const net = await bridgeCall(worker.ws, 'read_network_requests', { limit: 5 }, 'n-1');
+  assert.equal(net.result.entries[0].url, 'https://shop.test/api');
+});
+
+test('resize_window changes the browser window without CDP', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'resize_window', { width: 800, height: 600 });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.mode, 'window');
+  assert.equal(result.result.width, 800);
+});
+
+test('resize_window viewport mode demands the debugger instead of silently doing nothing', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'resize_window', { width: 800, height: 600, viewport: true });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'VIEWPORT_NEEDS_CDP');
+});
+
+test('drag refuses to pretend without CDP', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'computer', {
+    action: 'left_click_drag',
+    start_coordinate: [1, 1],
+    coordinate: [50, 50]
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'DRAG_NEEDS_CDP');
+});
+
+test('navigate back goes through the tab history', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, contentReady: true });
+  const result = await bridgeCall(worker.ws, 'navigate', { url: 'back' });
+
+  assert.equal(result.ok, true);
+  assert.ok(worker.calls.find((c) => c.api === 'tabs.goBack'));
 });

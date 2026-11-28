@@ -99,7 +99,8 @@ test('extension pages ship no inline scripts (MV3 CSP would block them)', () => 
 
 test('the content script never needs remote code', () => {
   for (const file of ['content.js', 'extract.js', 'pagehook.js']) {
-    const src = read(EXT, 'src', file);
+    // The SVG XML namespace is an identifier, not a fetch target.
+    const src = read(EXT, 'src', file).replace(/http:\/\/www\.w3\.org\/2000\/svg/g, '');
     assert.ok(!/https?:\/\/(?!127\.0\.0\.1|localhost)/.test(src), `${file} references a remote URL`);
   }
 });

@@ -3,18 +3,28 @@
  * Schemas. The extension implements the handlers, the bridge exposes this list
  * over MCP and HTTP.
  *
- * Descriptions are written for a model: what the tool does, when to use it and
- * what the refs mean.
+ * Names and parameters follow Claude in Chrome where it makes sense
+ * (read_page/find/form_input/computer/tabs_*), so an agent with an existing
+ * prompt or habit keeps working. Everything is agent-neutral: no Anthropic
+ * endpoint, no account, any model can call these over MCP or HTTP.
  */
 
 const refProp = {
-  type: 'number',
-  description: 'Номер элемента из read_page/find, например 12 (передавайте именно число, не "#12").'
+  type: ['string', 'number'],
+  description: 'Ссылка на элемент из read_page или find, например "ref_12". Число 12 тоже принимается.'
 };
 
 const tabProp = {
   type: 'number',
-  description: 'ID вкладки из tabs_list. Если не указан — активная вкладка.'
+  description: 'ID вкладки из tabs_context/tabs_list. Если не указан — активная вкладка.'
+};
+
+const coordinateProp = {
+  type: 'array',
+  items: { type: 'number' },
+  minItems: 2,
+  maxItems: 2,
+  description: '[x, y] в пикселях CSS от левого верхнего угла вьюпорта — берите точки со screenshot.'
 };
 
 export const TOOL_DEFINITIONS = [
@@ -24,9 +34,43 @@ export const TOOL_DEFINITIONS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
   },
   {
+    name: 'tabs_context',
+    description: 'Контекст вкладок: список tabId с url и заголовками. С него начинайте работу; createIfEmpty создаст отдельную группу вкладок для этой задачи.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        createIfEmpty: { type: 'boolean', description: 'Если группы ещё нет — создать новую вкладку и группу.' },
+        title: { type: 'string', description: 'Название группы (по умолчанию "AI agent").' },
+        includeAllTabs: { type: 'boolean', description: 'Показать все вкладки, а не только вкладки своей группы.' }
+      }
+    }
+  },
+  {
     name: 'tabs_list',
-    description: 'Список всех открытых вкладок: tabId, url, title, active, группа. Начните с него, чтобы понять, где работать.',
+    description: 'Плоский список всех вкладок (упрощённый tabs_context, оставлен для совместимости).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'tabs_create',
+    description: 'Открыть новую вкладку (синоним tab_open).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Адрес. Можно без схемы; фраза без точки станет поиском.' },
+        active: { type: 'boolean', description: 'Сделать активной (по умолчанию да).' },
+        wait: { type: 'string', enum: ['load', 'none'] }
+      }
+    }
+  },
+  {
+    name: 'tabs_close',
+    description: 'Закрыть вкладку (синоним tab_close).',
+    inputSchema: { type: 'object', properties: { tabId: tabProp } }
+  },
+  {
+    name: 'tabs_select',
+    description: 'Переключиться на вкладку (синоним tab_activate).',
+    inputSchema: { type: 'object', properties: { tabId: tabProp }, required: ['tabId'] }
   },
   {
     name: 'tab_open',
@@ -58,103 +102,191 @@ export const TOOL_DEFINITIONS = [
       properties: {
         tabIds: { type: 'array', items: { type: 'number' }, description: 'Список tabId. Если пусто — текущая вкладка.' },
         title: { type: 'string', description: 'Название группы.' },
-        color: { type: 'string', enum: ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'], description: 'Цвет группы.' },
-        collapsed: { type: 'boolean', description: 'Свернуть группу.' }
+        color: { type: 'string', description: 'Цвет: blue, cyan, green, grey, orange, pink, purple, red, yellow.' }
       }
     }
   },
   {
     name: 'navigate',
-    description: 'Перейти по адресу в текущей (или новой) вкладке и дождаться загрузки.',
+    description: 'Перейти по адресу или по истории ("back"/"forward"). Ждёт загрузки страницы.',
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Адрес или поисковый запрос.' },
+        url: { type: 'string', description: 'Адрес или "back"/"forward".' },
         tabId: tabProp,
         newTab: { type: 'boolean', description: 'Открыть в новой вкладке.' },
         wait: { type: 'string', enum: ['load', 'none'], description: 'Ждать полной загрузки (по умолчанию load).' },
-        timeoutMs: { type: 'number', description: 'Сколько ждать загрузку, мс (по умолчанию 30000).' }
+        force: { type: 'boolean', description: 'Уйти со страницы, даже если она спрашивает «Покинуть сайт?» (нужна отладка страниц).' },
+        timeoutMs: { type: 'number', description: 'Сколько ждать загрузки, мс (по умолчанию 30000).' }
       },
       required: ['url']
     }
   },
   {
     name: 'read_page',
-    description: 'Прочитать страницу как компактный Markdown. Каждый интерактивный элемент помечен как [button "Текст"](#12) — этот номер передавайте в click/type/select_option. Вызывайте после каждого перехода и после действий, которые меняют страницу.',
+    description: 'Дерево доступности страницы: по строке на элемент, у интерактивных — ссылка вида [ref_12]. Так видит страницу скринридер, поэтому текст и роли надёжнее, чем у сырого HTML.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId: tabProp,
-        maxChars: { type: 'number', description: 'Лимит символов текста (по умолчанию 60000). Для длинных страниц читайте частями с помощью scroll.' },
-        maxRefs: { type: 'number', description: 'Лимит элементов с номерами (по умолчанию 1500).' }
+        filter: { type: 'string', enum: ['all', 'interactive'], description: '"interactive" — только кнопки, ссылки и поля.' },
+        depth: { type: 'number', description: 'Максимальная глубина дерева (по умолчанию 15).' },
+        ref_id: { type: ['string', 'number'], description: 'Читать только поддерево элемента с этой ссылкой.' },
+        format: { type: 'string', enum: ['tree', 'markdown'], description: 'tree (по умолчанию) или markdown с таблицами и списками.' },
+        maxChars: { type: 'number', description: 'Лимит вывода, символов (по умолчанию 50000).' }
+      }
+    }
+  },
+  {
+    name: 'get_page_text',
+    description: 'Весь видимый текст страницы без разметки: быстрее и дешевле, чем read_page, когда нужны только слова.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: tabProp,
+        maxChars: { type: 'number', description: 'Лимит символов (по умолчанию 50000).' }
       }
     }
   },
   {
     name: 'find',
-    description: 'Найти на странице элементы по тексту (или роли) и получить их номера. Дешевле, чем read_page, когда известно, что искать.',
+    description: 'Найти элементы по описанию на естественном языке ("кнопка входа", "поле поиска"). До 20 совпадений со ссылками для click/form_input.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Подстрока текста/имени элемента, без учёта регистра.' },
-        role: { type: 'string', description: 'Ограничить ролью: link, button, textbox, checkbox, select, heading…' },
-        limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 20).' },
-        tabId: tabProp
+        query: { type: 'string', description: 'Что ищем.' },
+        tabId: tabProp,
+        role: { type: 'string', description: 'Ограничить ролью: button, link, textbox, checkbox, combobox, …' },
+        limit: { type: 'number', description: 'Сколько вернуть (по умолчанию 20).' }
       },
       required: ['query']
     }
   },
   {
     name: 'screenshot',
-    description: 'Скриншот страницы (PNG по умолчанию). Возвращает dataUrl. fullPage работает, если включена «Отладка страниц» (CDP).',
+    description: 'Снимок страницы. Возвращает PNG data URL. По умолчанию видимая область.',
     inputSchema: {
       type: 'object',
       properties: {
         tabId: tabProp,
-        fullPage: { type: 'boolean', description: 'Снять всю страницу, а не видимую область.' },
-        format: { type: 'string', enum: ['png', 'jpeg'], description: 'Формат (jpeg меньше по размеру).' },
-        quality: { type: 'number', description: 'Качество JPEG 1..100.' }
+        fullPage: { type: 'boolean', description: 'Вся страница целиком (нужна отладка страниц).' },
+        format: { type: 'string', enum: ['png', 'jpeg'] },
+        quality: { type: 'number', description: 'Для jpeg: 0..100.' }
       }
     }
   },
   {
+    name: 'zoom',
+    description: 'Крупный снимок прямоугольной области: разглядеть мелкий текст или иконку, которую не видно на общем скриншоте.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        region: { type: 'array', items: { type: 'number' }, minItems: 4, maxItems: 4, description: '[x0, y0, x1, y1] в пикселях CSS.' },
+        scale: { type: 'number', description: 'Увеличение 1..4 (по умолчанию 2).' },
+        tabId: tabProp
+      },
+      required: ['region']
+    }
+  },
+  {
+    name: 'computer',
+    description: 'Мышь и клавиатура по координатам, как у человека: клик по точке со скриншота, двойной и тройной клик, правый клик, перетаскивание, колесо, клавиши. Координаты в пикселях CSS. Сначала screenshot, потом клик по центру элемента.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['left_click', 'right_click', 'double_click', 'triple_click', 'left_click_drag', 'hover', 'type', 'key', 'scroll', 'scroll_to', 'screenshot', 'zoom', 'wait'],
+          description: 'Что сделать.'
+        },
+        coordinate: coordinateProp,
+        start_coordinate: { type: 'array', items: { type: 'number' }, description: 'Для left_click_drag: откуда тащить.' },
+        text: { type: 'string', description: 'Для type: что напечатать.' },
+        key: { type: 'string', description: 'Для key: Enter, Tab, Escape, ArrowDown, Control+a.' },
+        scroll_direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+        scroll_amount: { type: 'number', description: '1 ≈ 120 px.' },
+        duration: { type: 'number', description: 'Для wait: миллисекунды (до 10000).' },
+        region: { type: 'array', items: { type: 'number' }, description: 'Для zoom: [x0, y0, x1, y1].' },
+        scale: { type: 'number', description: 'Для zoom: увеличение 1..4.' },
+        tabId: tabProp
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'browser_batch',
+    description: 'Несколько действий за один вызов — заметно быстрее, чем по одному. Шаги выполняются по порядку; при ошибке пакет останавливается (если continueOnError не true). Одобрение спрашивается один раз на пакет.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          items: {
+            type: 'object',
+            properties: {
+              tool: { type: 'string', description: 'Имя инструмента.' },
+              args: { type: 'object', description: 'Аргументы как при обычном вызове.' }
+            },
+            required: ['tool']
+          }
+        },
+        continueOnError: { type: 'boolean', description: 'Продолжать после ошибки.' },
+        tabId: tabProp
+      },
+      required: ['actions']
+    }
+  },
+  {
     name: 'click',
-    description: 'Клик по элементу: по номеру из read_page (ref) или по CSS-селектору. С включённым CDP отправляются настоящие события мыши.',
+    description: 'Клик по элементу: по ссылке из read_page/find или по CSS-селектору.',
     inputSchema: {
       type: 'object',
       properties: {
         ref: refProp,
-        selector: { type: 'string', description: 'CSS-селектор, если нет ref.' },
-        button: { type: 'string', enum: ['left', 'right'], description: 'Кнопка мыши (по умолчанию left).' },
+        selector: { type: 'string', description: 'CSS-селектор, если ссылки нет.' },
         tabId: tabProp
       }
     }
   },
   {
     name: 'type',
-    description: 'Ввести текст в поле (по ref или селектору). clear=false дописывает в конец. submit=true нажимает Enter/отправляет форму.',
+    description: 'Напечатать текст в поле: по ссылке или селектору. submit=true отправит Enter.',
     inputSchema: {
       type: 'object',
       properties: {
         ref: refProp,
         selector: { type: 'string' },
         text: { type: 'string', description: 'Что ввести.' },
+        submit: { type: 'boolean', description: 'Нажать Enter после ввода.' },
         clear: { type: 'boolean', description: 'Очистить поле перед вводом (по умолчанию да).' },
-        submit: { type: 'boolean', description: 'Отправить после ввода (Enter / submit формы).' },
         tabId: tabProp
       },
       required: ['text']
     }
   },
   {
-    name: 'press_key',
-    description: 'Нажать клавишу: Enter, Tab, Escape, ArrowDown, PageDown, Backspace… Можно указать ref, чтобы сначала сфокусировать элемент.',
+    name: 'form_input',
+    description: 'Задать значение в поле по ссылке: строка для текста, true/false для чекбокса, значение или подпись для select.',
     inputSchema: {
       type: 'object',
       properties: {
-        key: { type: 'string', description: 'Имя клавиши, например Enter или Escape.' },
         ref: refProp,
         selector: { type: 'string' },
+        value: { type: ['string', 'number', 'boolean'], description: 'Что записать в поле.' },
+        tabId: tabProp
+      },
+      required: ['value']
+    }
+  },
+  {
+    name: 'press_key',
+    description: 'Нажать клавишу или сочетание в активной вкладке: Enter, Tab, Escape, ArrowDown, Control+a, Meta+Enter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Enter, Tab, Escape, ArrowUp, PageDown, Control+a …' },
         tabId: tabProp
       },
       required: ['key']
@@ -162,21 +294,21 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'select_option',
-    description: 'Выбрать вариант в <select> по value или по видимому тексту (label).',
+    description: 'Выбрать пункт в выпадающем списке по значению или подписи.',
     inputSchema: {
       type: 'object',
       properties: {
         ref: refProp,
         selector: { type: 'string' },
-        value: { type: 'string', description: 'Значение option.' },
-        label: { type: 'string', description: 'Видимый текст option, если value неизвестен.' },
+        value: { type: 'string', description: 'Атрибут value или видимая подпись пункта.' },
         tabId: tabProp
-      }
+      },
+      required: ['value']
     }
   },
   {
     name: 'hover',
-    description: 'Навести курсор на элемент (раскрывает меню и подсказки).',
+    description: 'Навести курсор на элемент (появляются подсказки и меню).',
     inputSchema: {
       type: 'object',
       properties: { ref: refProp, selector: { type: 'string' }, tabId: tabProp }
@@ -184,14 +316,12 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'scroll',
-    description: 'Прокрутить страницу: на элемент (ref/selector), на dy пикселей, или в начало/конец (to: "top" | "bottom").',
+    description: 'Прокрутить страницу. dy/dx в пикселях, либо to="top"/"bottom" для прыжка.',
     inputSchema: {
       type: 'object',
       properties: {
-        ref: refProp,
-        selector: { type: 'string' },
-        dx: { type: 'number' },
-        dy: { type: 'number', description: 'Смещение по вертикали, по умолчанию 600.' },
+        dy: { type: 'number', description: 'Вертикально: плюс — вниз.' },
+        dx: { type: 'number', description: 'Горизонтально.' },
         to: { type: 'string', enum: ['top', 'bottom'] },
         tabId: tabProp
       }
@@ -199,57 +329,126 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'wait_for',
-    description: 'Дождаться появления текста или элемента (или их исчезновения при gone=true). Возвращает found/timedOut.',
+    description: 'Дождаться появления текста или элемента (или его исчезновения при gone=true).',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Подстрока в тексте страницы.' },
-        selector: { type: 'string', description: 'CSS-селектор.' },
-        gone: { type: 'boolean', description: 'Ждать исчезновения, а не появления.' },
-        timeoutMs: { type: 'number', description: 'Таймаут, мс (по умолчанию 10000).' },
+        text: { type: 'string' },
+        selector: { type: 'string' },
+        gone: { type: 'boolean' },
+        timeoutMs: { type: 'number', description: 'По умолчанию 10000.' },
+        tabId: tabProp
+      }
+    }
+  },
+  {
+    name: 'resize_window',
+    description: 'Изменить размер окна или вьюпорта. viewport=true эмулирует экран нужного размера (нужна отладка страниц), reset=true возвращает как было.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        width: { type: 'number' },
+        height: { type: 'number' },
+        viewport: { type: 'boolean', description: 'Менять вьюпорт, а не окно.' },
+        reset: { type: 'boolean', description: 'Снять эмуляцию размера.' },
         tabId: tabProp
       }
     }
   },
   {
     name: 'page_logs',
-    description: 'Последние сообщения консоли страницы и необработанные ошибки. Помогает понять, почему действие не сработало.',
+    description: 'Консоль страницы и необработанные ошибки с момента установки расширения.',
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Сколько записей вернуть (по умолчанию 50).' },
+        limit: { type: 'number', description: 'Сколько последних записей (по умолчанию 100).' },
         tabId: tabProp
       }
     }
   },
   {
-    name: 'eval',
-    description: 'Выполнить JavaScript на странице и получить результат (должен быть сериализуемым в JSON). Требует разрешения в настройках; без CDP может блокироваться CSP сайта.',
+    name: 'read_console_messages',
+    description: 'Синоним page_logs; onlyErrors=true оставит только ошибки.',
     inputSchema: {
       type: 'object',
       properties: {
-        code: { type: 'string', description: 'Выражение или инструкции. Возвращается значение последнего выражения.' },
+        limit: { type: 'number' },
+        onlyErrors: { type: 'boolean' },
+        tabId: tabProp
+      }
+    }
+  },
+  {
+    name: 'read_network_requests',
+    description: 'Запросы, которые сделала страница: адрес, тип, длительность, размер. Без заголовков и тел.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Сколько последних (по умолчанию 30).' },
+        tabId: tabProp
+      }
+    }
+  },
+  {
+    name: 'javascript_tool',
+    description: 'Выполнить JS на странице и получить результат (синоним eval). Требует включённого eval в настройках.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'Выражение или тело функции.' },
         tabId: tabProp
       },
       required: ['code']
     }
   },
   {
-    name: 'downloads',
-    description: 'Список последних скачиваний или ожидание завершения: {waitForNew: true} — ждать следующего файла, {waitForId: N} — конкретного.',
+    name: 'eval',
+    description: 'Выполнить JS на странице (включается в настройках расширения). Для чтения данных предпочитайте read_page.',
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'Сколько записей вернуть (по умолчанию 10).' },
-        waitForNew: { type: 'boolean', description: 'Ждать завершения ближайшего скачивания.' },
-        waitForId: { type: 'number', description: 'Ждать завершения скачивания с этим id.' },
-        timeoutMs: { type: 'number', description: 'Таймаут ожидания, мс (по умолчанию 60000).' }
+        code: { type: 'string' },
+        tabId: tabProp
+      },
+      required: ['code']
+    }
+  },
+  {
+    name: 'upload_file',
+    description: 'Подставить файл в поле загрузки. files — [{name, mimeType, base64}]; paths — локальные пути, только с селектором и отладкой страниц.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: refProp,
+        selector: { type: 'string' },
+        files: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              mimeType: { type: 'string' },
+              base64: { type: 'string', description: 'Содержимое файла в base64.' }
+            },
+            required: ['name', 'base64']
+          }
+        },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Локальные пути (нужна отладка страниц).' },
+        tabId: tabProp
       }
     }
   },
   {
+    name: 'downloads',
+    description: 'Последние скачанные файлы.',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'По умолчанию 10.' } }
+    }
+  },
+  {
     name: 'notify',
-    description: 'Показать пользователю системное уведомление Chrome. Используйте, когда нужно привлечь внимание человека.',
+    description: 'Показать уведомление пользователю: «готово», «нужен ввод» и т.п.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -262,3 +461,7 @@ export const TOOL_DEFINITIONS = [
 ];
 
 export const TOOL_NAMES = TOOL_DEFINITIONS.map((t) => t.name);
+
+export function toolByName(name) {
+  return TOOL_DEFINITIONS.find((t) => t.name === name) || null;
+}

@@ -2,17 +2,23 @@
 
 const TOOL_SAMPLES = [
   ['status', '{}'],
-  ['tabs_list', '{}'],
-  ['read_page', '{"maxChars": 8000}'],
+  ['tabs_context', '{"createIfEmpty": true}'],
+  ['read_page', '{"filter": "interactive"}'],
+  ['get_page_text', '{"maxChars": 4000}'],
   ['find', '{"query": "войти"}'],
   ['screenshot', '{"fullPage": false}'],
+  ['zoom', '{"region": [0, 0, 400, 300], "scale": 2}'],
   ['navigate', '{"url": "https://example.com"}'],
-  ['click', '{"ref": 12}'],
-  ['type', '{"ref": 12, "text": "привет", "submit": true}'],
+  ['computer', '{"action": "left_click", "coordinate": [200, 300]}'],
+  ['browser_batch', '{"actions": [{"tool": "find", "args": {"query": "войти"}}, {"tool": "read_page", "args": {}}]}'],
+  ['form_input', '{"ref": "ref_12", "value": "привет"}'],
+  ['click', '{"ref": "ref_12"}'],
+  ['type', '{"ref": "ref_12", "text": "привет", "submit": true}'],
   ['press_key', '{"key": "Enter"}'],
   ['scroll', '{"to": "bottom"}'],
   ['wait_for', '{"text": "Готово", "timeoutMs": 5000}'],
-  ['page_logs', '{"limit": 20}'],
+  ['read_console_messages', '{"limit": 20, "onlyErrors": true}'],
+  ['read_network_requests', '{"limit": 10}'],
   ['eval', '{"code": "document.title"}'],
   ['downloads', '{"limit": 5}']
 ];

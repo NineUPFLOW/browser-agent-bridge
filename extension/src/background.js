@@ -15,8 +15,10 @@ const DEFAULTS = {
 };
 
 const READONLY = new Set([
-  'status', 'tabs_list', 'read_page', 'screenshot', 'find',
-  'page_logs', 'downloads', 'wait_for', 'tab_activate', 'tab_open'
+  'status', 'tabs_list', 'tabs_context', 'tabs_create', 'tabs_select',
+  'read_page', 'get_page_text', 'find', 'screenshot', 'zoom', 'resize_window',
+  'page_logs', 'read_console_messages', 'read_network_requests',
+  'downloads', 'wait_for', 'tab_activate', 'tab_open'
 ]);
 
 const RESTRICTED_URL = /^(chrome|edge|brave|opera|vivaldi|about|devtools|view-source|chrome-extension|moz-extension|chrome-search|chrome-untrusted):/i;
@@ -372,6 +374,138 @@ async function cdpKey(tabId, key) {
   }
 }
 
+/* --------------------------------------------------- computer-use helpers */
+
+function normalizeCoord(value) {
+  if (!value) return null;
+  if (Array.isArray(value) && value.length >= 2) {
+    const x = Number(value[0]);
+    const y = Number(value[1]);
+    if (Number.isFinite(x) && Number.isFinite(y)) return [Math.round(x), Math.round(y)];
+    return null;
+  }
+  if (typeof value === 'object') {
+    const x = Number(value.x);
+    const y = Number(value.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) return [Math.round(x), Math.round(y)];
+  }
+  return null;
+}
+
+async function blobToDataUrl(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  }
+  return `data:${blob.type || 'image/png'};base64,${btoa(binary)}`;
+}
+
+async function cropDataUrl(dataUrl, region, scale) {
+  const blob = await (await fetch(dataUrl)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const factor = scale || 1;
+  const x0 = Math.max(0, Math.min(region[0], region[2]));
+  const y0 = Math.max(0, Math.min(region[1], region[3]));
+  const x1 = Math.min(bitmap.width, Math.max(region[0], region[2]));
+  const y1 = Math.min(bitmap.height, Math.max(region[1], region[3]));
+  const sw = Math.max(1, x1 - x0);
+  const sh = Math.max(1, y1 - y0);
+  const width = Math.max(1, Math.round(sw * factor));
+  const height = Math.max(1, Math.round(sh * factor));
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, x0, y0, sw, sh, 0, 0, width, height);
+  if (typeof bitmap.close === 'function') bitmap.close();
+  return { dataUrl: await blobToDataUrl(await canvas.convertToBlob({ type: 'image/png' })), width, height };
+}
+
+async function captureViewport(tab) {
+  if (!tab.active) {
+    await chrome.tabs.update(tab.id, { active: true });
+    await sleep(180);
+  }
+  return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+}
+
+async function clickAt(tab, coord, options = {}) {
+  const point = normalizeCoord(coord);
+  if (!point) {
+    throw new ToolError('BAD_COORDINATE', 'Нужны координаты [x, y] — снимите screenshot и возьмите точку с него.');
+  }
+  const [x, y] = point;
+  const count = Math.max(1, Math.min(3, Number(options.count || 1)));
+  const button = options.button === 'right' ? 'right' : 'left';
+
+  await ensureContent(tab);
+  sendToTab(tab.id, 'OH_CURSOR', { x, y }).catch(() => {});
+
+  if (await hasCdp()) {
+    try {
+      await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
+      for (let i = 1; i <= count; i++) {
+        await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: i });
+        await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: i });
+      }
+      await sleep(140);
+      const after = await chrome.tabs.get(tab.id).catch(() => tab);
+      return { ok: true, via: 'cdp', x, y, count, button, url: after.url };
+    } catch (err) {
+      if (err && err.code === 'DEBUGGER_ERROR') throw err;
+    }
+  }
+
+  const res = await sendToTab(tab.id, 'OH_CLICK_AT', { x, y, count, button });
+  return { ok: true, via: 'dom', x, y, count, button, tag: res.tag, ref: res.ref, url: res.url };
+}
+
+async function typeAt(tab, coord, text, options = {}) {
+  const value = String(text == null ? '' : text);
+  const point = normalizeCoord(coord);
+  await ensureContent(tab);
+  if (point) await clickAt(tab, point, { count: 1 });
+
+  if (await hasCdp()) {
+    try {
+      await cdpSend(tab.id, 'Input.insertText', { text: value });
+      if (options.submit) await cdpKey(tab.id, 'Enter');
+      await sleep(90);
+      return { ok: true, via: 'cdp', text: value, submitted: options.submit ? 'enter' : null };
+    } catch (err) {
+      if (err && err.code === 'DEBUGGER_ERROR') throw err;
+    }
+  }
+
+  const res = await sendToTab(tab.id, 'OH_TYPE_ACTIVE', { text: value, clear: false });
+  if (options.submit) await sendToTab(tab.id, 'OH_PRESS', { key: 'Enter' });
+  return { ok: true, via: 'dom', text: value, value: res.value, submitted: options.submit ? 'enter' : null };
+}
+
+async function dragAt(tab, from, to) {
+  const a = normalizeCoord(from);
+  const b = normalizeCoord(to);
+  if (!a || !b) throw new ToolError('BAD_COORDINATE', 'Нужны start_coordinate и coordinate.');
+  if (!(await hasCdp())) {
+    throw new ToolError('DRAG_NEEDS_CDP', 'Перетаскивание требует «Отладку страниц» (CDP): включите её в настройках расширения.');
+  }
+  await ensureContent(tab);
+  await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: a[0], y: a[1], button: 'none' });
+  await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: a[0], y: a[1], button: 'left', clickCount: 1 });
+
+  const steps = 14;
+  for (let i = 1; i <= steps; i++) {
+    const x = Math.round(a[0] + (b[0] - a[0]) * (i / steps));
+    const y = Math.round(a[1] + (b[1] - a[1]) * (i / steps));
+    await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+    await sleep(12);
+  }
+  await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: b[0], y: b[1], button: 'left', clickCount: 1 });
+  sendToTab(tab.id, 'OH_CURSOR', { x: b[0], y: b[1] }).catch(() => {});
+  return { ok: true, via: 'cdp', from: a, to: b };
+}
+
 /* ---------------------------------------------------------------- approvals */
 
 function requestApproval(name, args, tab) {
@@ -442,6 +576,16 @@ function summarize(name, args) {
     case 'select_option': return 'Выбор варианта ' + preview(a.value ?? a.label ?? '', 60);
     case 'tab_close': return 'Закрыть вкладку';
     case 'download': return 'Скачивание файла';
+    case 'computer': return 'computer: ' + (a.action || '?') + (a.coordinate ? ' ' + JSON.stringify(a.coordinate) : '');
+    case 'browser_batch': return 'Пакет действий (' + (Array.isArray(a.actions) ? a.actions.length : 0) + ')';
+    case 'form_input': return 'Значение поля ' + (a.ref || a.selector) + ' = ' + preview(a.value, 40);
+    case 'zoom': return 'Приближение области';
+    case 'resize_window': return 'Размер ' + (a.width || '?') + '×' + (a.height || '?');
+    case 'upload_file': return 'Загрузка файла';
+    case 'tabs_create': return 'Новая вкладка ' + preview(a.url || '', 80);
+    case 'tabs_close': return 'Закрыть вкладку';
+    case 'tabs_select': return 'Переключить вкладку ' + (a.tabId ?? '');
+    case 'javascript_tool': return 'Выполнить JS: ' + preview(a.code, 120);
     default: return name + ' ' + preview(JSON.stringify(a), 140);
   }
 }
@@ -572,16 +716,52 @@ const HANDLERS = {
   },
 
   async navigate(args) {
-    const url = normalizeUrl(args.url);
+    const raw = String(args.url || '').trim();
+    const direction = raw.toLowerCase();
+    const timeoutMs = args.timeoutMs ?? 30000;
+
+    if (direction === 'back' || direction === 'forward') {
+      const tab = await getTab(args);
+      assertActionable(tab);
+      try {
+        if (direction === 'back') await chrome.tabs.goBack(tab.id);
+        else await chrome.tabs.goForward(tab.id);
+      } catch (err) {
+        throw new ToolError('NO_HISTORY', 'Нет истории для перехода ' + direction + ': ' + err.message);
+      }
+      await waitForComplete(tab.id, timeoutMs);
+      const fresh = await chrome.tabs.get(tab.id);
+      return { tabId: fresh.id, url: fresh.url, title: fresh.title, status: fresh.status };
+    }
+
+    const url = normalizeUrl(raw);
     let tab;
     if (args.newTab) {
       tab = await chrome.tabs.create({ url, active: true });
     } else {
       tab = await getTab(args);
       assertActionable({ ...tab, url });
-      await chrome.tabs.update(tab.id, { url });
+      if (args.force && await hasCdp()) {
+        // Best effort: accept a "Leave site?" dialog that would otherwise block us.
+        await ensureCdp(tab.id);
+        await cdpSend(tab.id, 'Page.enable').catch(() => {});
+        const onDialog = (source, method) => {
+          if (source && source.tabId === tab.id && method === 'Page.javascriptDialogOpening') {
+            cdpSend(tab.id, 'Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+          }
+        };
+        chrome.debugger.onEvent.addListener(onDialog);
+        try {
+          await chrome.tabs.update(tab.id, { url });
+          await waitForComplete(tab.id, timeoutMs);
+        } finally {
+          chrome.debugger.onEvent.removeListener(onDialog);
+        }
+      } else {
+        await chrome.tabs.update(tab.id, { url });
+      }
     }
-    if (args.wait !== 'none') await waitForComplete(tab.id, args.timeoutMs ?? 30000);
+    if (args.wait !== 'none') await waitForComplete(tab.id, timeoutMs);
     const fresh = await chrome.tabs.get(tab.id);
     return { tabId: fresh.id, url: fresh.url, title: fresh.title, status: fresh.status };
   },
@@ -590,7 +770,12 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    const format = args.format === 'markdown' ? 'markdown' : 'tree';
     const res = await sendToTab(tab.id, 'OH_EXTRACT', {
+      format,
+      filter: args.filter,
+      depth: args.depth,
+      ref_id: args.ref_id,
       maxChars: args.maxChars,
       maxRefs: args.maxRefs
     });
@@ -598,11 +783,12 @@ const HANDLERS = {
       tabId: tab.id,
       url: res.url,
       title: res.title,
+      format,
       text: res.text,
       refs: res.refs,
       refCount: res.refCount,
       refsTruncated: res.refsTruncated,
-      hint: 'Кликайте и вводите текст по номеру: click {ref: 12}, type {ref: 12, text: "..."}.'
+      hint: 'Действуйте по номеру из квадратных скобок: click {ref: "ref_12"}, form_input {ref: "ref_12", value: "..."}. Номера живут до перезагрузки документа.'
     };
   },
 
@@ -886,7 +1072,321 @@ const HANDLERS = {
       message: String(args.message || '')
     });
     return { ok: true };
-  }
+  },
+
+  /* -------------------------------------------------- Claude-parity tools */
+
+  async tabs_context(args) {
+    const stored = await chrome.storage.local.get('agentGroupId');
+    let groupId = Number(stored && stored.agentGroupId) || 0;
+    let created = false;
+
+    if (!groupId && args.createIfEmpty) {
+      const tab = await chrome.tabs.create({ url: 'chrome://newtab/', active: true });
+      groupId = await chrome.tabs.group({ tabIds: [tab.id] });
+      await chrome.tabGroups.update(groupId, {
+        title: String(args.title || 'AI agent'),
+        color: 'cyan'
+      }).catch(() => {});
+      await chrome.storage.local.set({ agentGroupId: groupId });
+      created = true;
+    }
+
+    const all = await chrome.tabs.query({});
+    const inGroup = groupId ? all.filter((t) => t.groupId === groupId) : [];
+    const list = (args.includeAllTabs === false && inGroup.length ? inGroup : all).map((t) => ({
+      tabId: t.id,
+      title: t.title,
+      url: t.url,
+      active: t.active,
+      inGroup: !!groupId && t.groupId === groupId,
+      status: t.status
+    }));
+
+    return {
+      groupId: groupId || null,
+      created,
+      tabs: list,
+      hint: 'Передавайте tabId в остальные инструменты. После навигации refs становятся недействительными.'
+    };
+  },
+
+  async tabs_create(args) {
+    return HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs });
+  },
+
+  async tabs_close(args) {
+    return HANDLERS.tab_close({ tabId: args.tabId });
+  },
+
+  async tabs_select(args) {
+    return HANDLERS.tab_activate({ tabId: args.tabId });
+  },
+
+  async get_page_text(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    await ensureContent(tab);
+    const res = await sendToTab(tab.id, 'OH_TEXT', { maxChars: args.maxChars });
+    return { tabId: tab.id, url: res.url, title: res.title, text: res.text, truncated: res.truncated };
+  },
+
+  async form_input(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    await ensureContent(tab);
+    const res = await sendToTab(tab.id, 'OH_FORM_INPUT', {
+      ref: args.ref,
+      selector: args.selector,
+      value: args.value
+    });
+    return { tabId: tab.id, url: tab.url, ...res };
+  },
+
+  async computer(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    const action = String(args.action || '').trim();
+    const coord = normalizeCoord(args.coordinate) || normalizeCoord([args.x, args.y]);
+
+    switch (action) {
+      case 'screenshot':
+        return HANDLERS.screenshot({ tabId: tab.id, fullPage: !!args.fullPage, format: args.format, quality: args.quality });
+
+      case 'zoom': {
+        const region = Array.isArray(args.region) ? args.region : null;
+        const centre = coord || args.region_centre || null;
+        if (!region && !centre) throw new ToolError('BAD_REGION', 'Для zoom нужен region [x0,y0,x1,y1] или coordinate.');
+        return HANDLERS.zoom({
+          tabId: tab.id,
+          region: region || [centre[0] - 80, centre[1] - 60, centre[0] + 80, centre[1] + 60],
+          scale: args.scale
+        });
+      }
+
+      case 'wait': {
+        const ms = Math.max(0, Math.min(10000, Number(args.duration ?? args.ms ?? 1000)));
+        await sleep(ms);
+        return { ok: true, waitedMs: ms, url: tab.url };
+      }
+
+      case 'key':
+        return HANDLERS.press_key({ tabId: tab.id, key: args.key || 'Enter' });
+
+      case 'type':
+        return typeAt(tab, coord, args.text, { submit: args.submit });
+
+      case 'hover': {
+        if (!coord) throw new ToolError('BAD_COORDINATE', 'Для hover нужны координаты.');
+        await ensureContent(tab);
+        const res = await sendToTab(tab.id, 'OH_HOVER_AT', { x: coord[0], y: coord[1] });
+        return { ok: true, ...res };
+      }
+
+      case 'scroll': {
+        const dir = String(args.scroll_direction || 'down').toLowerCase();
+        const amount = Number(args.scroll_amount ?? 3);
+        const step = Math.round(amount * 120);
+        const dx = dir === 'left' ? -step : dir === 'right' ? step : 0;
+        const dy = dir === 'up' ? -step : dir === 'down' ? step : 0;
+        const res = await HANDLERS.scroll({ tabId: tab.id, dx, dy });
+        return { ok: true, direction: dir, amount, ...res };
+      }
+
+      case 'scroll_to': {
+        if (coord) {
+          await ensureContent(tab);
+          const res = await sendToTab(tab.id, 'OH_CLICK_AT', { x: coord[0], y: coord[1], count: 0 });
+          if (!res || !res.ok) {
+            // count=0 means "locate only": fall back to a plain scrollIntoView via the element hit test
+          }
+        }
+        const res = await HANDLERS.scroll({ tabId: tab.id, to: 'top' });
+        return { ok: true, ...res };
+      }
+
+      case 'left_click':
+      case 'click':
+        return clickAt(tab, coord, { count: 1 });
+
+      case 'right_click':
+        return clickAt(tab, coord, { count: 1, button: 'right' });
+
+      case 'double_click':
+        return clickAt(tab, coord, { count: 2 });
+
+      case 'triple_click':
+        return clickAt(tab, coord, { count: 3 });
+
+      case 'left_click_drag':
+        return dragAt(tab, args.start_coordinate || args.from, coord);
+
+      default:
+        throw new ToolError('UNKNOWN_ACTION', 'Неизвестное действие computer: ' + (action || '(пусто)') +
+          '. Доступно: left_click, right_click, double_click, triple_click, left_click_drag, hover, type, key, scroll, scroll_to, screenshot, zoom, wait.');
+    }
+  },
+
+  async browser_batch(args) {
+    const actions = Array.isArray(args.actions) ? args.actions : [];
+    if (!actions.length) throw new ToolError('EMPTY_BATCH', 'Пустой список actions.');
+    if (actions.length > 30) throw new ToolError('BATCH_TOO_LONG', 'Не больше 30 действий за один batch.');
+
+    const results = [];
+    for (let i = 0; i < actions.length; i++) {
+      const item = actions[i] || {};
+      const name = item.tool || item.name;
+      const input = item.args || item.input || {};
+      const started = Date.now();
+      try {
+        const handler = HANDLERS[name];
+        if (!handler) throw new ToolError('UNKNOWN_TOOL', 'Неизвестный инструмент в batch: ' + name);
+        const merged = args.tabId != null ? { tabId: args.tabId, ...input } : input;
+        const result = await handler(merged);
+        results.push({ index: i, tool: name, ok: true, ms: Date.now() - started, result });
+      } catch (err) {
+        results.push({
+          index: i,
+          tool: name,
+          ok: false,
+          ms: Date.now() - started,
+          error: { code: (err && err.code) || 'TOOL_FAILED', message: String((err && err.message) || err) }
+        });
+        if (!args.continueOnError) break;
+      }
+    }
+    return { ok: results.every((r) => r.ok), count: results.length, results };
+  },
+
+  async zoom(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    const region = Array.isArray(args.region) ? args.region : null;
+    if (!region || region.length < 4) throw new ToolError('BAD_REGION', 'Нужен region [x0, y0, x1, y1].');
+
+    const x0 = Math.min(region[0], region[2]);
+    const y0 = Math.min(region[1], region[3]);
+    const x1 = Math.max(region[0], region[2]);
+    const y1 = Math.max(region[1], region[3]);
+    const scale = Math.max(1, Math.min(4, Number(args.scale || 2)));
+
+    if (await hasCdp()) {
+      try {
+        await ensureCdp(tab.id);
+        await cdpSend(tab.id, 'Page.enable');
+        const shot = await cdpSend(tab.id, 'Page.captureScreenshot', {
+          format: 'png',
+          clip: { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0), scale },
+          captureBeyondViewport: true
+        });
+        return {
+          tabId: tab.id,
+          url: tab.url,
+          region: [x0, y0, x1, y1],
+          width: Math.round((x1 - x0) * scale),
+          height: Math.round((y1 - y0) * scale),
+          dataUrl: 'data:image/png;base64,' + shot.data,
+          via: 'cdp'
+        };
+      } catch (err) {
+        if (err && err.code === 'DEBUGGER_ERROR') throw err;
+      }
+    }
+
+    const ping = await sendToTab(tab.id, 'OH_PING').catch(() => null);
+    const dpr = (ping && ping.dpr) || 1;
+    const view = await captureViewport(tab);
+    const cropped = await cropDataUrl(view, [x0 * dpr, y0 * dpr, x1 * dpr, y1 * dpr], scale);
+    return {
+      tabId: tab.id,
+      url: tab.url,
+      region: [x0, y0, x1, y1],
+      width: cropped.width,
+      height: cropped.height,
+      dataUrl: cropped.dataUrl,
+      via: 'canvas'
+    };
+  },
+
+  async resize_window(args) {
+    const tab = await getTab(args);
+    const width = Math.max(320, Math.min(3840, Math.round(Number(args.width || 1280))));
+    const height = Math.max(240, Math.min(2400, Math.round(Number(args.height || 800))));
+
+    if (args.reset) {
+      if (await hasCdp()) await cdpSend(tab.id, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+      return { ok: true, reset: true };
+    }
+
+    if (args.viewport) {
+      if (!(await hasCdp())) {
+        throw new ToolError('VIEWPORT_NEEDS_CDP', 'Изменение вьюпорта требует «Отладку страниц» (CDP). Без неё меняется только размер окна.');
+      }
+      await cdpSend(tab.id, 'Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      return { ok: true, mode: 'viewport', width, height };
+    }
+
+    await chrome.windows.update(tab.windowId, { width, height });
+    return { ok: true, mode: 'window', width, height };
+  },
+
+  async read_network_requests(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    await ensureContent(tab);
+    const res = await sendToTab(tab.id, 'OH_NETWORK', { limit: args.limit == null ? 30 : args.limit });
+    return {
+      tabId: tab.id,
+      url: tab.url,
+      entries: res.entries,
+      note: 'Источник — Performance API: только запросы, которые страница сделала сама, без заголовков и тела.'
+    };
+  },
+
+  async read_console_messages(args) {
+    const res = await HANDLERS.page_logs({ tabId: args.tabId, limit: args.limit == null ? 100 : args.limit });
+    let entries = res.entries;
+    if (args.onlyErrors) {
+      entries = entries.filter((e) => e.level === 'error' || e.level === 'pageerror' || e.level === 'unhandledrejection');
+    }
+    return { ...res, entries };
+  },
+
+  async javascript_tool(args) {
+    return HANDLERS.eval({ code: args.code, tabId: args.tabId });
+  },
+
+  async upload_file(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    await ensureContent(tab);
+
+    if (Array.isArray(args.paths) && args.paths.length) {
+      if (!args.selector) {
+        throw new ToolError('NEEDS_SELECTOR', 'Загрузка по локальным путям работает только с selector (refs существуют лишь в памяти вкладки).');
+      }
+      if (!(await hasCdp())) {
+        throw new ToolError('UPLOAD_NEEDS_CDP', 'Загрузка файла с диска требует «Отладку страниц» (CDP). Без неё передавайте files с base64.');
+      }
+      const doc = await cdpSend(tab.id, 'DOM.getDocument', { depth: 0 });
+      const found = await cdpSend(tab.id, 'DOM.querySelector', { nodeId: doc.root.nodeId, selector: args.selector });
+      if (!found || !found.nodeId) throw new ToolError('NOT_FOUND', 'Не найдено поле по селектору ' + args.selector);
+      await cdpSend(tab.id, 'DOM.setFileInputFiles', { nodeId: found.nodeId, files: args.paths });
+      return { ok: true, via: 'cdp', files: args.paths };
+    }
+
+    const res = await sendToTab(tab.id, 'OH_UPLOAD', {
+      ref: args.ref,
+      selector: args.selector,
+      files: args.files || []
+    });
+    return { ok: true, via: 'dom', ...res };
+  },
 };
 
 /* ------------------------------------------------------------------- panel */

@@ -1,0 +1,96 @@
+/**
+ * Cloud chats cannot reach localhost, so the panel in the page does the work:
+ * it reads the answer, pulls out `browser-tool` blocks and feeds results back.
+ * The parsing and the DOM heuristics are what break in practice, so they are
+ * tested against real fixtures rather than mocked.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
+import { fileURLToPath } from 'node:url';
+
+const src = fs.readFileSync(fileURLToPath(new URL('../extension/src/parse-tools.js', import.meta.url)), 'utf8');
+const sandbox = {};
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox);
+const P = sandbox.BrowserAgentParse;
+
+// Objects come out of another realm, so compare plain JSON instead of prototypes.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('a browser-tool fence becomes one call', () => {
+  const calls = P.extractToolCalls('Готово.\n```browser-tool\n{"tool":"read_page","args":{"filter":"interactive"}}\n```');
+  assert.deepEqual(plain(calls), [{ tool: 'read_page', args: { filter: 'interactive' } }]);
+});
+
+test('several calls in one fence, as a list', () => {
+  const calls = P.extractToolCalls('```browser-tool\n[{"tool":"navigate","args":{"url":"https://a"}},{"tool":"read_page","args":{}}]\n```');
+  assert.deepEqual(plain(calls.map((c) => c.tool)), ['navigate', 'read_page']);
+});
+
+test('one json per line inside the fence still works', () => {
+  const calls = P.extractToolCalls('```browser-tool\n{"tool":"click","args":{"ref":"ref_3"}}\n{"tool":"read_page","args":{}}\n```');
+  assert.deepEqual(plain(calls.map((c) => c.args)), [{ ref: 'ref_3' }, {}]);
+});
+
+test('the json fence and the tag form are accepted too', () => {
+  assert.equal(P.extractToolCalls('```json\n{"tool":"status","args":{}}\n```').length, 1);
+  assert.equal(P.extractToolCalls('<browser-tool>{"tool":"status"}</browser-tool>').length, 1);
+});
+
+test('broken or unrelated blocks are ignored instead of throwing', () => {
+  assert.deepEqual(plain(P.extractToolCalls('```browser-tool\n{not json}\n```')), []);
+  assert.deepEqual(plain(P.extractToolCalls('```json\n{"hello":"world"}\n```')), []);
+  assert.deepEqual(plain(P.extractToolCalls('обычный ответ без блоков')), []);
+  assert.deepEqual(plain(P.extractToolCalls('')), []);
+});
+
+test('args are optional and a name is required', () => {
+  assert.deepEqual(plain(P.extractToolCalls('```browser-tool\n{"tool":"status"}\n```')), [{ tool: 'status', args: {} }]);
+  assert.deepEqual(plain(P.extractToolCalls('```browser-tool\n{"args":{}}\n```')), []);
+});
+
+test('the result block stays compact enough to paste back', () => {
+  const block = P.formatResult([{ tool: 'read_page', ok: true, result: { text: 'x'.repeat(5000) } }]);
+  assert.ok(block.startsWith('```browser-result'));
+  assert.ok(block.length < 1700, 'a huge page cannot blow up the chat context');
+  assert.ok(block.includes('"tool":"read_page"'));
+});
+
+test('failures are reported as failures', () => {
+  const block = P.formatResult([{ tool: 'click', ok: false, error: 'нет такого элемента' }]);
+  assert.ok(block.includes('"ok":false'));
+  assert.ok(block.includes('нет такого элемента'));
+});
+
+test('the protocol prompt names the tools it was given', () => {
+  const text = P.protocolPrompt([{ name: 'read_page' }, { name: 'click', description: 'клик по ref' }]);
+  assert.ok(text.includes('```browser-tool'), 'shows the block the model must write');
+  assert.ok(text.includes('- read_page'));
+  assert.ok(text.includes('- click: клик по ref'));
+});
+
+test('the last assistant message is found in the usual chat layouts', () => {
+  const chatgpt = new JSDOM(`<main>
+    <div data-message-author-role="user">привет</div>
+    <div data-message-author-role="assistant">первый ответ, достаточно длинный для проверки</div>
+  </main>`).window.document;
+  assert.match(P.lastAssistantText(chatgpt), /первый ответ/);
+
+  const claude = new JSDOM(`<div><div class="font-claude-message prose">Ответ ассистента, длинный текст для порога</div></div>`).window.document;
+  assert.match(P.lastAssistantText(claude), /Ответ ассистента/);
+});
+
+test('our own panel text is never mistaken for an answer', () => {
+  const dom = new JSDOM(`<body>
+    <div data-browser-agent="panel">Browser Agent мост на связи результат</div>
+    <article>Настоящий ответ модели. Он длиннее двухсот символов, потому что реальные ответы
+    такие и есть: модель объясняет шаги, перечисляет найденные элементы страницы и предлагает
+    следующий вызов инструмента. Короткая заглушка здесь не подошла бы.</article>
+  </body>`).window.document;
+  const text = P.lastAssistantText(dom);
+  assert.match(text, /Настоящий ответ/);
+  assert.ok(!text.includes('мост на связи'));
+});

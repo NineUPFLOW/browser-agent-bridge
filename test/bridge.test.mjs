@@ -395,7 +395,15 @@ test('the token endpoint answers only the pinned extension origin', async () => 
     assert.equal(foreign.status, 403, 'a web page gets nothing');
 
     const blank = await fetch(`${bridge.url}/pair/token`);
-    assert.equal(blank.status, 403, 'no origin header means no token');
+    assert.equal(blank.status, 403, 'no origin and no claimed id means no token');
+
+    const spoofed = await fetch(`${bridge.url}/pair/token`, { headers: { 'X-Browser-Agent-Extension': 'otherid' } });
+    assert.equal(spoofed.status, 403, 'a wrong claimed id is refused');
+
+    const worker = await fetch(`${bridge.url}/pair/token`, {
+      headers: { 'X-Browser-Agent-Extension': id }
+    });
+    assert.equal(worker.status, 200, 'a worker that sends no Origin can still pair with its id');
 
     const own = await fetch(`${bridge.url}/pair/token`, { headers: { Origin: `chrome-extension://${id}` } });
     assert.equal(own.status, 200);
@@ -403,5 +411,40 @@ test('the token endpoint answers only the pinned extension origin', async () => 
     const data = await own.json();
     assert.equal(data.token, TOKEN);
     assert.match(data.bridgeUrl, /^ws:\/\/127\.0\.0\.1:\d+\/agent$/, 'the websocket url keeps the port');
+  });
+});
+
+test('the MCP endpoint speaks JSON-RPC for cloud connectors', async () => {
+  await withBridge(async (bridge) => {
+    const post = (body, token = TOKEN) => fetch(`${bridge.url}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body)
+    });
+
+    const init = await (await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
+    assert.equal(init.result.serverInfo.name, 'browser-agent-bridge');
+    assert.equal(init.result.protocolVersion, '2025-06-18');
+    assert.ok(init.result.capabilities.tools);
+
+    const list = await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
+    assert.equal(list.result.tools.length, TOOL_NAMES.length);
+    assert.ok(list.result.tools.every((t) => t.name && t.description));
+    assert.ok(list.result.tools.some((t) => t.name === 'read_page'));
+
+    const called = await (await post({
+      jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'status', arguments: {} }
+    })).json();
+    assert.equal(called.result.isError, true, 'no extension attached in this test');
+    assert.match(called.result.content[0].text, /расширени|extension/i);
+
+    const note = await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    assert.equal(note.status, 202, 'notifications are accepted without a reply');
+
+    const bad = await post({ jsonrpc: '2.0', id: 4, method: 'nope/nope' });
+    assert.equal((await bad.json()).error.code, -32601);
+
+    const denied = await post({ jsonrpc: '2.0', id: 5, method: 'tools/list' }, '');
+    assert.equal(denied.status, 401, 'a connector without the token gets nothing');
   });
 });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent Bridge",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Даёт любому ИИ-агенту управление браузером: вкладки, чтение страниц, клики, ввод, скриншоты.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -26,6 +26,35 @@
       "http://localhost/*"
     ]
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://chat.deepseek.com/*",
+        "https://kimi.ai/*",
+        "https://www.kimi.ai/*",
+        "https://chat.z.ai/*",
+        "https://chat.qwen.ai/*",
+        "https://arena.ai/*",
+        "https://www.meta.ai/*",
+        "https://app.all-hands.dev/*",
+        "https://chat.mistral.ai/*",
+        "https://grok.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://poe.com/*",
+        "https://aistudio.google.com/*"
+      ],
+      "js": [
+        "src/parse-tools.js",
+        "src/chatpanel.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
@@ -49,29 +78,5 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "content_scripts": [
-    {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": [
-        "src/pagehook.js"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN",
-      "all_frames": false
-    },
-    {
-      "matches": [
-        "<all_urls>"
-      ],
-      "js": [
-        "src/extract.js",
-        "src/content.js"
-      ],
-      "run_at": "document_idle",
-      "all_frames": false
-    }
-  ],
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuG5/bgOWcxfwHyEbbij1QI1BcLeervKWOm/z70DXjDPODoXrTU9UEBwM8EZPge8UjF2gwUWOqdNPRDI80uL7r+ryFZOkS15kd90QNizj0p5j7NZYE38xV8ghHRPwWYcAhg2zWC7XKhiB4Z1Ukpb9dQt0VtZkaLIr9jIJi9fSnHi9HCxE0zEQ/cXcEB0Tn5SPy2dRuZXqlWYPLY+O7ds+RlFRRkqQUXvvfZHDcRut8vWOqTOidqLUl4S8nCNwfxIKwKeqwj3hTJTCrKoksbGI0EYzsE9q7fF5iL3YrzaYSRu7zdLwfdwozrJ3boNRJFtJ8V7T3EVgtw5q/XsLGoCkuQIDAQAB"
 }

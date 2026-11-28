@@ -163,7 +163,10 @@ function httpBase() {
 async function autoPair() {
   if ((state.settings.token || '').trim()) return false;
   try {
-    const res = await fetch(`${httpBase()}/pair/token`, { cache: 'no-store' });
+    const res = await fetch(`${httpBase()}/pair/token`, {
+      cache: 'no-store',
+      headers: { 'X-Browser-Agent-Extension': chrome.runtime.id || '' }
+    });
     if (!res.ok) return false;
     const data = await res.json();
     if (!data || !data.ok || typeof data.token !== 'string' || !data.token) return false;
@@ -732,6 +735,7 @@ const HANDLERS = {
       debuggerEnabled: await hasCdp(),
       extensionVersion: state.version,
       bridgeUrl: state.settings.bridgeUrl,
+      tools: Object.keys(HANDLERS),
       activeTab: tab ? { tabId: tab.id, url: tab.url, title: tab.title } : null,
       openTabs: all.length
     };

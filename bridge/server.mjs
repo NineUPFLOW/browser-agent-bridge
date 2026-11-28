@@ -17,7 +17,7 @@ import { checkUpdate, applyUpdate, extensionVersion } from './lib/update.mjs';
 import { TOOL_DEFINITIONS, TOOL_NAMES } from './lib/tools.mjs';
 import { loadToken, DEFAULT_BRIDGE_URL } from './lib/token.mjs';
 
-const VERSION = '1.0.3';
+const VERSION = '1.1.0';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -215,11 +215,17 @@ export async function startBridge(options = {}) {
       const id = extensionId();
       const origin = String(req.headers.origin || '');
       const expected = id ? `chrome-extension://${id}` : '';
+      // A page always sends Origin, and only the pinned extension may match it.
+      // An extension worker sometimes sends no Origin at all, so its claimed id
+      // header is trusted only in that case — a page cannot fake it without a
+      // preflight, and a preflight always carries Origin.
+      const claimed = String(req.headers['x-browser-agent-extension'] || '');
+      const allowed = id ? (origin ? origin === expected : claimed === id) : false;
       const body = allowed => JSON.stringify(allowed
         ? { ok: true, token, bridgeUrl: `ws://${req.headers.host || url.host}/agent` }
         : { ok: false, error: { code: 'PAIR_ORIGIN', message: 'Токен выдаётся только расширению с закреплённым id' } });
 
-      if (!expected || origin !== expected) {
+      if (!allowed) {
         const text = body(false);
         res.writeHead(403, {
           'Content-Type': 'application/json; charset=utf-8',
@@ -236,7 +242,7 @@ export async function startBridge(options = {}) {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': Buffer.byteLength(text),
         'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': expected,
+        ...(origin ? { 'Access-Control-Allow-Origin': origin } : {}),
         Vary: 'Origin'
       });
       res.end(text);
@@ -270,6 +276,107 @@ export async function startBridge(options = {}) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(body);
       return;
+    }
+
+    
+/** Streamable-HTTP MCP: what cloud connectors (Claude, ChatGPT, IDE plugins) speak. */
+async function handleMcp(req, res) {
+  let payload;
+  try {
+    payload = JSON.parse((await readBody(req)) || '{}');
+  } catch (err) {
+    return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: ' + err.message } });
+  }
+
+  const messages = Array.isArray(payload) ? payload : [payload];
+  const replies = [];
+
+  for (const msg of messages) {
+    const id = msg && msg.id !== undefined ? msg.id : null;
+    const method = msg && msg.method;
+
+    if (method === 'initialize') {
+      replies.push({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: (msg.params && msg.params.protocolVersion) || '2025-06-18',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'browser-agent-bridge', version: VERSION }
+        }
+      });
+      continue;
+    }
+
+    if (method === 'tools/list') {
+      replies.push({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: TOOL_DEFINITIONS.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema || { type: 'object', properties: {} }
+          }))
+        }
+      });
+      continue;
+    }
+
+    if (method === 'tools/call') {
+      const name = msg.params && msg.params.name;
+      const args = (msg.params && msg.params.arguments) || {};
+      try {
+        const result = await callTool(name, args);
+        replies.push({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: JSON.stringify(result).slice(0, 20000) }], isError: false }
+        });
+      } catch (err) {
+        replies.push({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: err.message }], isError: true }
+        });
+      }
+      continue;
+    }
+
+    if (method === 'ping') {
+      replies.push({ jsonrpc: '2.0', id, result: {} });
+      continue;
+    }
+
+    if (method && method.startsWith('notifications/')) continue;
+
+    if (id !== null) {
+      replies.push({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown method: ${method}` } });
+    }
+  }
+
+  if (!replies.length) {
+    res.writeHead(202, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  const body = Array.isArray(payload) ? replies : replies[0];
+  const text = JSON.stringify(body);
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text),
+    'Cache-Control': 'no-store',
+    'Mcp-Session-Id': 'browser-agent'
+  });
+  res.end(text);
+}
+
+    if (url.pathname === '/mcp') {
+      if (!tokenOk(bearer(req) || url.searchParams.get('token'))) {
+        return json(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Needs the bridge token' } });
+      }
+      return handleMcp(req, res);
     }
 
     const isApi = url.pathname.startsWith('/v1/');

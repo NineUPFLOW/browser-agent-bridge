@@ -1,0 +1,236 @@
+/**
+ * In-page panel for cloud chats (ChatGPT, Claude, Gemini, DeepSeek, Kimi, z.ai,
+ * Qwen, Arena, Meta AI, OpenHands Canvas). A cloud model cannot reach localhost,
+ * so the extension sits in the page, reads the answer, runs the `browser-tool`
+ * blocks it contains and writes the result back into the chat.
+ */
+(function mountChatPanel() {
+  if (window.top !== window) return;
+  if (document.documentElement.hasAttribute('data-browser-agent-mounted')) return;
+  document.documentElement.setAttribute('data-browser-agent-mounted', '1');
+
+  const P = window.BrowserAgentParse;
+  if (!P) return;
+
+  const host = document.createElement('div');
+  host.setAttribute('data-browser-agent', 'panel');
+  const shadow = host.attachShadow({ mode: 'open' });
+
+  shadow.innerHTML = `
+    <style>
+      :host { all: initial; }
+      .wrap {
+        position: fixed; right: 16px; bottom: 96px; z-index: 2147483646; width: 300px;
+        font: 13px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; color: #e6edf7;
+        background: #0f1621; border: 1px solid #243044; border-radius: 12px;
+        box-shadow: 0 12px 32px rgba(0,0,0,.45); overflow: hidden;
+      }
+      .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #131c2a; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #f87171; flex: 0 0 auto; }
+      .dot.on { background: #34d399; }
+      .dot.busy { background: #fbbf24; }
+      .title { font-weight: 600; font-size: 13px; }
+      .state { margin-left: auto; font-size: 11.5px; color: #8b9bb4; }
+      .body { padding: 10px 12px 12px; }
+      button {
+        width: 100%; padding: 8px 10px; margin-bottom: 6px; border: 1px solid #2b3a52; border-radius: 8px;
+        background: #1b2637; color: #dbe6f5; font: inherit; cursor: pointer; text-align: left;
+      }
+      button:hover { background: #223049; }
+      button.primary { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
+      button:disabled { opacity: .5; cursor: default; }
+      .row { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11.5px; color: #8b9bb4; }
+      .log { max-height: 132px; overflow: auto; margin-top: 8px; font-size: 11.5px; color: #9aa9c1; }
+      .log div { padding: 2px 0; border-bottom: 1px solid #1a2434; }
+      .ok { color: #34d399; }
+      .err { color: #f87171; }
+      .hide { display: none; }
+      .mini { position: fixed; right: 16px; bottom: 96px; z-index: 2147483646; width: 40px; height: 40px;
+        border-radius: 50%; background: #2563eb; color: #fff; border: 0; cursor: pointer;
+        font: 600 16px/1 -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+    </style>
+    <div class="wrap">
+      <div class="head">
+        <span class="dot" id="dot"></span>
+        <span class="title">Browser Agent</span>
+        <span class="state" id="state">нет моста</span>
+      </div>
+      <div class="body">
+        <button id="prompt" title="Вставить инструкцию в чат — модель поймёт, как просить браузер">Вставить инструкцию</button>
+        <button id="run" class="primary">Выполнить ответ</button>
+        <button id="hide">Свернуть</button>
+        <div class="row"><label><input type="checkbox" id="auto"> отправлять результат сам</label></div>
+        <div class="log" id="log"></div>
+      </div>
+    </div>
+    <button class="mini hide" id="show" title="Browser Agent">BA</button>
+  `;
+
+  const $ = (id) => shadow.getElementById(id);
+  const logEl = $('log');
+  const stateEl = $('state');
+  const dotEl = $('dot');
+
+  let connected = false;
+  let busy = false;
+  let pending = new Map();
+
+  const port = chrome.runtime.connect({ name: 'panel' });
+  port.onMessage.addListener((msg) => {
+    if (msg.type === 'state') setConnected(!!msg.state.connected);
+    if (msg.type === 'tool_result' && pending.has(msg.requestId)) {
+      const resolve = pending.get(msg.requestId);
+      pending.delete(msg.requestId);
+      resolve(msg);
+    }
+  });
+  port.onDisconnect.addListener(() => setConnected(false));
+  port.postMessage({ type: 'get_state' });
+
+  function setConnected(value) {
+    connected = value;
+    dotEl.className = 'dot' + (connected ? ' on' : '');
+    stateEl.textContent = connected ? 'мост на связи' : 'нет моста';
+  }
+
+  function log(text, cls) {
+    const line = document.createElement('div');
+    line.textContent = text;
+    if (cls) line.className = cls;
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function callTool(name, args) {
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      pending.set(requestId, resolve);
+      port.postMessage({ type: 'run_tool', name, args, requestId });
+      setTimeout(() => {
+        if (pending.delete(requestId)) resolve({ ok: false, error: 'таймаут инструмента' });
+      }, 60000);
+    });
+  }
+
+  /* ------------------------------------------------------------ chat glue */
+
+  function inputBox() {
+    const selectors = ['textarea', 'div[contenteditable="true"]', '[contenteditable="true"]'];
+    for (const selectors_ of selectors) {
+      const nodes = [...document.querySelectorAll(selectors_)].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 40 && r.height > 10 && !host.contains(el);
+      });
+      if (nodes.length) return nodes[nodes.length - 1];
+    }
+    return null;
+  }
+
+  function putIntoChat(text) {
+    const el = inputBox();
+    if (!el) {
+      log('не нашёл поле ввода — текст в буфере обмена', 'err');
+      navigator.clipboard.writeText(text).catch(() => {});
+      return false;
+    }
+
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(el, text);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      el.focus();
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+    return true;
+  }
+
+  function pressSend() {
+    const selectors = [
+      'button[data-testid="send-button"]',
+      'button[data-testid="composer-send-button"]',
+      'button[aria-label*="Send"]',
+      'button[aria-label*="Отправ"]',
+      'button[type="submit"]',
+      'form button:last-of-type'
+    ];
+    for (const selector of selectors) {
+      const button = [...document.querySelectorAll(selector)].filter((b) => !b.disabled).pop();
+      if (button) {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* ---------------------------------------------------------------- flow */
+
+  async function run() {
+    if (busy) return;
+    const text = P.lastAssistantText(document);
+    const calls = P.extractToolCalls(text);
+    if (!calls.length) {
+      log('в последнем ответе нет блоков browser-tool');
+      return;
+    }
+
+    busy = true;
+    dotEl.className = 'dot busy';
+    $('run').disabled = true;
+
+    const results = [];
+    for (let i = 0; i < calls.length; i += 1) {
+      const call = calls[i];
+      stateEl.textContent = `выполняю ${i + 1}/${calls.length}`;
+      log(`→ ${call.tool}`, '');
+      try {
+        const res = await callTool(call.tool, call.args);
+        const ok = res && res.ok !== false;
+        results.push({ tool: call.tool, ok, result: res && res.result, error: res && res.error });
+        log(`${ok ? '✓' : '✗'} ${call.tool}${ok ? '' : ': ' + (res && res.error || 'ошибка')}`, ok ? 'ok' : 'err');
+      } catch (err) {
+        results.push({ tool: call.tool, ok: false, error: err.message });
+        log(`✗ ${call.tool}: ${err.message}`, 'err');
+      }
+    }
+
+    const payload = P.formatResult(results);
+    const placed = putIntoChat(payload);
+    if (placed && $('auto').checked) {
+      pressSend();
+    } else if (placed) {
+      log('результат в поле ввода — отправьте вручную или включите авто-отправку');
+    }
+
+    stateEl.textContent = connected ? 'мост на связи' : 'нет моста';
+    dotEl.className = 'dot' + (connected ? ' on' : '');
+    busy = false;
+    $('run').disabled = false;
+  }
+
+  $('run').addEventListener('click', run);
+
+  $('prompt').addEventListener('click', async () => {
+    let tools = [];
+    if (connected) {
+      const res = await callTool('status', {});
+      const names = res && res.result && res.result.tools;
+      if (Array.isArray(names)) tools = names.map((name) => ({ name }));
+    }
+    const text = P.protocolPrompt(tools);
+    if (putIntoChat(text)) log('инструкция вставлена в чат');
+  });
+
+  $('hide').addEventListener('click', () => {
+    shadow.querySelector('.wrap').classList.add('hide');
+    $('show').classList.remove('hide');
+  });
+  $('show').addEventListener('click', () => {
+    shadow.querySelector('.wrap').classList.remove('hide');
+    $('show').classList.add('hide');
+  });
+
+  document.documentElement.appendChild(host);
+})();

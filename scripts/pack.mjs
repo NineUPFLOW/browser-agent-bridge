@@ -14,6 +14,8 @@ import { buildZip } from '../bridge/lib/zip.mjs';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
 const version = manifest.version;
+// ARCHIVE-NOT-FOR-RELEASE: this is the full tree, bridge included. Releases ship
+// exactly one file — dist/browser-agent-<version>.zip from pack-browser.mjs.
 const OUT_DIR = path.join(ROOT, 'dist');
 const OUT = path.join(OUT_DIR, `browser-agent-bridge-${version}.zip`);
 

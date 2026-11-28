@@ -34,6 +34,7 @@ const ALLOWED = new Set([
   'test/cli.test.mjs',
   'test/policy.test.mjs',
   'test/tunnel.test.mjs',
+  'test/native.test.mjs',
   'test/update.test.mjs',
   'scripts/lint.mjs'        // the patterns themselves
 ]);

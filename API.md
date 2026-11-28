@@ -51,6 +51,10 @@ await client.disconnect();
 
 Errors are `BrowserAgentError` with `.code`, `.id`, `.status`.
 
+Sessions (optional, for bookkeeping when several agents share one bridge) are
+plain HTTP: `POST /v1/session`, `GET /v1/sessions`, `DELETE /v1/sessions?sessionId=…`.
+They do not partition permissions — see `PROTOCOL.md`.
+
 ## CLI
 
 ```bash

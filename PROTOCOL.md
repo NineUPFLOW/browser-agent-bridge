@@ -99,6 +99,27 @@ still completes — the protocol says so rather than pretending to undo it.
 
 SDK clients get this for free: pass an `AbortSignal` to any call.
 
+## Sessions
+
+Several agents may use one bridge. A session is how each one is tracked:
+
+```http
+POST /v1/session   {"agentId": "my-agent", "capabilities": ["read_page", "click"]}
+→ 201 {"session": {"sessionId": "...", "agentId": "my-agent", "capabilities": [...],
+                    "createdAt": 1764..., "lastActivity": 1764...}}
+
+GET    /v1/sessions              → all live sessions
+DELETE /v1/sessions?sessionId=…  → drop one
+```
+
+* Sessions expire after 30 minutes without activity. Any call that carries
+  `sessionId` refreshes it.
+* `agent.connected` / `agent.disconnected` events fire on create and delete.
+* What sessions are **not**: they do not partition policy or permissions. The
+  policy table and the tab locks are global, because there is one browser and one
+  user. Two agents on the same tab queue behind the same lock, and a `deny` rule
+  applies to both. Do not treat a session as a sandbox.
+
 ## Events
 
 `GET /v1/events` is a standard SSE stream:

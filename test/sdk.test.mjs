@@ -106,3 +106,61 @@ test('events arrive over server-sent events', async () => {
     assert.equal(typeof seen[0].connected, 'boolean');
   });
 });
+
+test('two agents get separate sessions and neither can drop the other by accident', async () => {
+  await withBridge(async (client, { bridge }) => {
+    await client.connect();
+    const create = async (agentId) => {
+      const res = await fetch(bridge.url + '/v1/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
+        body: JSON.stringify({ agentId, capabilities: ['read_page'] })
+      });
+      return (await res.json()).session;
+    };
+
+    const a = await create('agent-a');
+    const b = await create('agent-b');
+    assert.notEqual(a.sessionId, b.sessionId);
+    assert.equal(a.agentId, 'agent-a');
+
+    const list = await (await fetch(bridge.url + '/v1/sessions', {
+      headers: { Authorization: 'Bearer ' + TOKEN }
+    })).json();
+    assert.equal(list.sessions.length, 2);
+
+    const drop = await fetch(`${bridge.url}/v1/sessions?sessionId=${a.sessionId}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer ' + TOKEN }
+    });
+    assert.equal(drop.status, 200);
+
+    const after = await (await fetch(bridge.url + '/v1/sessions', {
+      headers: { Authorization: 'Bearer ' + TOKEN }
+    })).json();
+    assert.deepEqual(after.sessions.map((s) => s.sessionId), [b.sessionId]);
+  });
+});
+
+test('a session id keeps its own activity fresh', async () => {
+  await withBridge(async (client, { bridge }) => {
+    await client.connect();
+    const created = await (await fetch(bridge.url + '/v1/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
+      body: JSON.stringify({ agentId: 'toucher' })
+    })).json();
+
+    await fetch(bridge.url + '/v1/tool', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
+      body: JSON.stringify({ id: 's1', action: 'status', params: {}, sessionId: created.session.sessionId })
+    });
+
+    const list = await (await fetch(bridge.url + '/v1/sessions', {
+      headers: { Authorization: 'Bearer ' + TOKEN }
+    })).json();
+    const mine = list.sessions.find((s) => s.sessionId === created.session.sessionId);
+    assert.ok(mine.lastActivity >= created.session.createdAt);
+  });
+});

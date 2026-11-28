@@ -48,7 +48,6 @@ const state = {
   snapshots: new Map(),   // tabId -> { at, url, title, items: Map }
   locks: new Map(),       // tabId -> Promise chain tail
   cancelled: new Set(),   // request ids the caller gave up on
-  sessions: new Map(),    // agentId -> { agentId, capabilities, createdAt, lastActivity }
   version: chrome.runtime.getManifest().version
 };
 

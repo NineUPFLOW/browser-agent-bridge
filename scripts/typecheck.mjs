@@ -32,7 +32,9 @@ for (const file of MODULES) {
       continue;
     }
   }
-  for (const [, spec] of source.matchAll(/from\s+'(\.[^']+)'/g)) {
+  // Comments hold examples like `import x from './y.mjs'`; only real statements count.
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  for (const [, spec] of code.matchAll(/from\s+'(\.[^']+)'/g)) {
     const target = path.resolve(path.dirname(path.join(ROOT, file)), spec);
     if (!fs.existsSync(target)) problems.push(`${file}: import ${spec} does not resolve`);
   }

@@ -83,8 +83,24 @@ export async function startBridge(options = {}) {
     extensionInfo: null,
     pending: new Map(),
     sse: new Set(),
+    sessions: new Map(),   // sessionId -> { sessionId, agentId, capabilities, createdAt, lastActivity }
     startedAt: Date.now()
   };
+
+  const SESSION_TTL_MS = 30 * 60 * 1000;
+
+  function touchSession(sessionId) {
+    const session = state.sessions.get(sessionId);
+    if (session) session.lastActivity = Date.now();
+    return session;
+  }
+
+  function pruneSessions() {
+    const cutoff = Date.now() - SESSION_TTL_MS;
+    for (const [id, session] of state.sessions) {
+      if (session.lastActivity < cutoff) state.sessions.delete(id);
+    }
+  }
 
   function emitEvent(type, data) {
     const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -447,6 +463,41 @@ async function handleMcp(req, res) {
       });
     }
 
+    if (url.pathname === '/v1/session' && req.method === 'POST') {
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || '{}');
+      } catch (err) {
+        return json(res, 400, { ok: false, success: false, error: { code: 'BAD_JSON', message: err.message } });
+      }
+      pruneSessions();
+      const session = {
+        sessionId: randomUUID(),
+        agentId: String(body.agentId || 'anonymous').slice(0, 64),
+        capabilities: Array.isArray(body.capabilities) ? body.capabilities.slice(0, 32) : [],
+        createdAt: Date.now(),
+        lastActivity: Date.now()
+      };
+      state.sessions.set(session.sessionId, session);
+      emitEvent('agent.connected', { sessionId: session.sessionId, agentId: session.agentId });
+      return json(res, 201, { ok: true, success: true, session });
+    }
+
+    if (url.pathname === '/v1/sessions' && req.method === 'GET') {
+      pruneSessions();
+      return json(res, 200, { ok: true, success: true, sessions: [...state.sessions.values()] });
+    }
+
+    if (url.pathname === '/v1/sessions' && req.method === 'DELETE') {
+      const sessionId = url.searchParams.get('sessionId') || '';
+      const removed = state.sessions.delete(sessionId);
+      if (removed) emitEvent('agent.disconnected', { sessionId });
+      return json(res, removed ? 200 : 404, {
+        ok: removed, success: removed,
+        error: removed ? null : { code: 'NO_SESSION', message: 'Нет такой сессии' }
+      });
+    }
+
     if (url.pathname === '/v1/capabilities') {
       return json(res, 200, {
         ok: true,
@@ -481,6 +532,7 @@ async function handleMcp(req, res) {
       } catch (err) {
         return json(res, 400, { ok: false, error: { code: 'BAD_JSON', message: 'Некорректный JSON: ' + err.message } });
       }
+      if (body.sessionId) touchSession(String(body.sessionId));
       const action = body.action || body.name;
       const params = body.params || body.args || {};
       const requestedId = typeof body.id === 'string' && body.id ? body.id : '';

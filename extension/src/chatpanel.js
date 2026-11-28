@@ -212,15 +212,24 @@
 
   $('run').addEventListener('click', run);
 
+  async function toolList() {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'bridge_tools' });
+      if (res && Array.isArray(res.tools) && res.tools.length) {
+        return { tools: res.tools, source: res.source || 'bridge' };
+      }
+    } catch { /* worker asleep or bridge gone */ }
+    return { tools: [], source: 'none' };
+  }
+
   $('prompt').addEventListener('click', async () => {
-    let tools = [];
-    if (connected) {
-      const res = await callTool('status', {});
-      const names = res && res.result && res.result.tools;
-      if (Array.isArray(names)) tools = names.map((name) => ({ name }));
-    }
+    const { tools, source } = await toolList();
     const text = P.protocolPrompt(tools);
-    if (putIntoChat(text)) log('инструкция вставлена в чат');
+    if (putIntoChat(text)) {
+      log(tools.length
+        ? `инструкция в чате, инструментов: ${tools.length} (${source === 'bridge' ? 'от моста' : 'локальный список'})`
+        : 'инструкция в чате, но список инструментов пуст — запустите мост', tools.length ? 'ok' : 'err');
+    }
   });
 
   $('hide').addEventListener('click', () => {

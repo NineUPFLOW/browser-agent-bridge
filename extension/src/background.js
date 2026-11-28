@@ -1516,6 +1516,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: true, state: snapshot() });
       return;
     }
+    if (msg.type === 'bridge_tools') {
+      // The chat panel needs the tool list to write the prompt. The bridge has
+      // descriptions; without it the worker still knows every tool name, so the
+      // prompt is never empty.
+      const local = Object.keys(HANDLERS).map((name) => ({ name }));
+      const token = (state.settings.token || '').trim();
+      if (!token) {
+        sendResponse({ ok: true, tools: local, source: 'local' });
+        return;
+      }
+      fetch(`${httpBase()}/v1/tools`, {
+        headers: { Authorization: 'Bearer ' + token },
+        cache: 'no-store'
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const tools = data && Array.isArray(data.tools) ? data.tools : null;
+          sendResponse({
+            ok: true,
+            tools: tools && tools.length ? tools.map((t) => ({ name: t.name, description: t.description })) : local,
+            source: tools && tools.length ? 'bridge' : 'local'
+          });
+        })
+        .catch(() => sendResponse({ ok: true, tools: local, source: 'local' }));
+      return true;
+    }
+
     if (msg.type === 'set_settings') {
       const patch = msg.settings || {};
       state.settings = { ...state.settings, ...patch };

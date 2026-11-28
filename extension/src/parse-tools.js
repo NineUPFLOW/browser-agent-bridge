@@ -127,7 +127,12 @@
       '5. Если действие не нужно — просто отвечай обычным текстом без блоков.',
       '',
       'Доступные инструменты:',
-      list || '(список придёт от моста)'
+      list || [
+        'status, tabs_list, tabs_context, tabs_create, tabs_select, read_page, get_page_text,',
+        'find, click, type, hover, press_key, scroll, wait_for, navigate, back, forward,',
+        'screenshot, resize_window, downloads, read_console_messages, read_network_requests',
+        '(полный список с описаниями приходит от моста; если инструмента нет — не вызывай его)'
+      ].join('\n')
     ].join('\n');
   }
 

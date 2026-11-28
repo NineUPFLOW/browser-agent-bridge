@@ -62,7 +62,7 @@ function createChromeMock(overrides = {}) {
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.1.2' }),
+      getManifest: () => ({ version: '1.1.3' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
@@ -234,7 +234,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.1.2');
+  assert.equal(hello.version, '1.1.3');
 });
 
 test('status tool answers over the bridge without approval', async () => {
@@ -555,7 +555,7 @@ test('the bridge page can pair the extension without any typing', async () => {
   await tick(20);
 
   assert.ok(reply && reply.ok, 'pairing succeeded');
-  assert.equal(reply.version, '1.1.2');
+  assert.equal(reply.version, '1.1.3');
   const stored = worker.calls.find((c) => c.api === 'storage.set');
   assert.equal(stored.value.settings.token, 'paired-token');
   assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=paired-token'), 'reconnects with the new token');
@@ -603,4 +603,71 @@ test('with a token already stored the extension does not ask again', async () =>
     fetch: async () => { asked += 1; throw new Error('offline'); }
   });
   assert.equal(asked, 0);
+});
+
+function ask(worker, msg) {
+  return new Promise((resolve) => {
+    const listeners = worker.listeners.message;
+    let answered = false;
+    const sendResponse = (value) => { answered = true; resolve(value); };
+    let pending = false;
+    for (const listener of listeners) {
+      const ret = listener(msg, {}, sendResponse);
+      if (ret === true) pending = true;
+      if (answered) break;
+    }
+    if (!pending && !answered) resolve(undefined);
+  });
+}
+
+test('the panel gets tool names from the worker even with no bridge', async () => {
+  const worker = bootWorker({ settings: { token: '' } });
+  await tick(10);
+
+  const res = await ask(worker, { type: 'bridge_tools' });
+  assert.equal(res.ok, true);
+  assert.ok(res.tools.length >= 20, 'the handlers themselves know every tool name');
+  assert.ok(res.tools.every((t) => typeof t.name === 'string' && t.name));
+  assert.ok(res.tools.some((t) => t.name === 'read_page'));
+  assert.equal(res.source, 'local', 'nothing to ask without a token');
+});
+
+test('with a token the tool list comes from the bridge, descriptions included', async () => {
+  const asked = [];
+  const worker = bootWorker({
+    settings: { bridgeUrl: 'ws://127.0.0.1:8765/agent', token: 'paired-token' },
+    fetch: async (url, options) => {
+      asked.push({ url: String(url), auth: options && options.headers && options.headers.Authorization });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, tools: [
+          { name: 'read_page', description: 'читает страницу' },
+          { name: 'click', description: 'кликает по ref' }
+        ] })
+      };
+    }
+  });
+  await tick(10);
+
+  const res = await ask(worker, { type: 'bridge_tools' });
+  assert.equal(res.source, 'bridge');
+  assert.equal(res.tools.length, 2);
+  assert.equal(res.tools[1].description, 'кликает по ref');
+  const toolsCall = asked.find((a) => a.url.endsWith('/v1/tools'));
+  assert.ok(toolsCall, 'asks the bridge for descriptions');
+  assert.equal(toolsCall.auth, 'Bearer paired-token');
+});
+
+test('the prompt never leaves the tool list as a placeholder', async () => {
+  await import('../extension/src/parse-tools.js');
+  const { protocolPrompt } = globalThis.BrowserAgentParse;
+  const withList = protocolPrompt([{ name: 'read_page', description: 'читает страницу' }]);
+  assert.match(withList, /read_page: читает страницу/);
+  assert.doesNotMatch(withList, /список придёт от моста/);
+
+  const withoutList = protocolPrompt([]);
+  assert.doesNotMatch(withoutList, /список придёт от моста/);
+  assert.match(withoutList, /read_page/);
+  assert.match(withoutList, /не вызывай/);
 });

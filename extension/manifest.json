@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent Bridge",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Даёт любому ИИ-агенту управление браузером: вкладки, чтение страниц, клики, ввод, скриншоты.",
   "minimum_chrome_version": "116",
   "permissions": [

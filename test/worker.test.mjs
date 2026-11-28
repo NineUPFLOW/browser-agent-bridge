@@ -62,7 +62,7 @@ function createChromeMock(overrides = {}) {
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.1.4' }),
+      getManifest: () => ({ version: '1.1.5' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
@@ -234,7 +234,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.1.4');
+  assert.equal(hello.version, '1.1.5');
 });
 
 test('status tool answers over the bridge without approval', async () => {
@@ -555,7 +555,7 @@ test('the bridge page can pair the extension without any typing', async () => {
   await tick(20);
 
   assert.ok(reply && reply.ok, 'pairing succeeded');
-  assert.equal(reply.version, '1.1.4');
+  assert.equal(reply.version, '1.1.5');
   const stored = worker.calls.find((c) => c.api === 'storage.set');
   assert.equal(stored.value.settings.token, 'paired-token');
   assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=paired-token'), 'reconnects with the new token');

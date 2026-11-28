@@ -7,3 +7,6 @@ npm-debug.log*
 incoming/
 receive/.token
 dist/
+.node/
+.node-tmp/
+node.zip

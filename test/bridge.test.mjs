@@ -386,3 +386,22 @@ test('the pair page opens before the extension knows any token', async () => {
     assert.equal(res.status, 200, 'nothing to authenticate yet — the page is the handshake');
   });
 });
+
+test('the token endpoint answers only the pinned extension origin', async () => {
+  await withBridge(async (bridge) => {
+    const id = extensionId();
+
+    const foreign = await fetch(`${bridge.url}/pair/token`, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(foreign.status, 403, 'a web page gets nothing');
+
+    const blank = await fetch(`${bridge.url}/pair/token`);
+    assert.equal(blank.status, 403, 'no origin header means no token');
+
+    const own = await fetch(`${bridge.url}/pair/token`, { headers: { Origin: `chrome-extension://${id}` } });
+    assert.equal(own.status, 200);
+    assert.equal(own.headers.get('access-control-allow-origin'), `chrome-extension://${id}`);
+    const data = await own.json();
+    assert.equal(data.token, TOKEN);
+    assert.match(data.bridgeUrl, /^ws:\/\/127\.0\.0\.1:\d+\/agent$/, 'the websocket url keeps the port');
+  });
+});

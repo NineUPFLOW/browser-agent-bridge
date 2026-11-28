@@ -62,7 +62,7 @@ function createChromeMock(overrides = {}) {
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.0.2' }),
+      getManifest: () => ({ version: '1.0.3' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
@@ -168,6 +168,7 @@ function bootWorker(overrides = {}) {
   const sandbox = {
     chrome: mock.chrome,
     WebSocket: FakeWebSocket,
+    fetch: overrides.fetch || (async () => { throw new Error('offline'); }),
     crypto: webcrypto,
     setTimeout,
     clearTimeout,
@@ -233,7 +234,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.0.2');
+  assert.equal(hello.version, '1.0.3');
 });
 
 test('status tool answers over the bridge without approval', async () => {
@@ -554,7 +555,7 @@ test('the bridge page can pair the extension without any typing', async () => {
   await tick(20);
 
   assert.ok(reply && reply.ok, 'pairing succeeded');
-  assert.equal(reply.version, '1.0.2');
+  assert.equal(reply.version, '1.0.3');
   const stored = worker.calls.find((c) => c.api === 'storage.set');
   assert.equal(stored.value.settings.token, 'paired-token');
   assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=paired-token'), 'reconnects with the new token');
@@ -573,4 +574,33 @@ test('pairing from a foreign origin is refused', async () => {
   assert.equal(reply.ok, false);
   assert.equal(reply.error, 'PAIR_ORIGIN');
   assert.ok(!worker.calls.some((c) => c.api === 'storage.set'), 'nothing is written');
+});
+
+test('a fresh extension asks the bridge for its token instead of waiting for a click', async () => {
+  const seen = [];
+  const worker = await bootedWorker({
+    settings: { token: '' },
+    fetch: async (url) => {
+      seen.push(String(url));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, token: 'auto-token', bridgeUrl: 'ws://127.0.0.1:8765/agent' })
+      };
+    }
+  });
+
+  assert.ok(seen.some((u) => u.endsWith('/pair/token')), 'asks the bridge for the token');
+  const stored = worker.calls.find((c) => c.api === 'storage.set');
+  assert.equal(stored.value.settings.token, 'auto-token');
+  assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=auto-token'), 'connects right away');
+});
+
+test('with a token already stored the extension does not ask again', async () => {
+  let asked = 0;
+  await bootedWorker({
+    settings: { token: 'saved' },
+    fetch: async () => { asked += 1; throw new Error('offline'); }
+  });
+  assert.equal(asked, 0);
 });

@@ -7,7 +7,8 @@
  * It only routes: every action still runs inside Chrome, in the extension.
  */
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { open as openBrowser } from './lib/browser.mjs';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WsConnection, writeHandshake, writeHttpError } from './lib/ws.mjs';
@@ -16,7 +17,7 @@ import { checkUpdate, applyUpdate, extensionVersion } from './lib/update.mjs';
 import { TOOL_DEFINITIONS, TOOL_NAMES } from './lib/tools.mjs';
 import { loadToken, DEFAULT_BRIDGE_URL } from './lib/token.mjs';
 
-const VERSION = '1.0.2';
+const VERSION = '1.0.3';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -207,9 +208,44 @@ export async function startBridge(options = {}) {
       return;
     }
 
+    // The token, handed to the extension only: the origin must be the pinned
+    // extension id, so a web page cannot read it even though the bridge serves
+    // plain HTTP on localhost.
+    if (url.pathname === '/pair/token') {
+      const id = extensionId();
+      const origin = String(req.headers.origin || '');
+      const expected = id ? `chrome-extension://${id}` : '';
+      const body = allowed => JSON.stringify(allowed
+        ? { ok: true, token, bridgeUrl: `ws://${req.headers.host || url.host}/agent` }
+        : { ok: false, error: { code: 'PAIR_ORIGIN', message: 'Токен выдаётся только расширению с закреплённым id' } });
+
+      if (!expected || origin !== expected) {
+        const text = body(false);
+        res.writeHead(403, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(text),
+          'Cache-Control': 'no-store',
+          Vary: 'Origin'
+        });
+        res.end(text);
+        return;
+      }
+
+      const text = body(true);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(text),
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': expected,
+        Vary: 'Origin'
+      });
+      res.end(text);
+      return;
+    }
+
     if (url.pathname === '/pair') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(renderPair(token, bridgeUrlForHost(url)));
+      res.end(renderPair(token, `ws://${req.headers.host || url.host}/agent`));
       return;
     }
 
@@ -358,11 +394,6 @@ export async function startBridge(options = {}) {
   };
 }
 
-function bridgeUrlForHost(url) {
-  const host = (url && url.host) || '127.0.0.1:8765';
-  return `ws://${host}/agent`;
-}
-
 function renderPair(token, wsUrl) {
   const id = extensionId();
   const tokenJson = JSON.stringify(token);
@@ -464,7 +495,12 @@ document.getElementById('go').addEventListener('click', async () => {
   }
 });
 
-refresh();
+// No click needed: if the extension is there, pair it as soon as the page opens.
+(async () => {
+  const connected = await refresh();
+  if (connected) { msgEl.textContent = 'Уже подключено.'; return; }
+  document.getElementById('go').click();
+})();
 setInterval(refresh, 2000);
 </script>
 </body></html>`;
@@ -608,23 +644,6 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function openInBrowser(target) {
-  const cmd = process.platform === 'win32'
-    ? ['cmd', ['/c', 'start', '', target]]
-    : process.platform === 'darwin'
-      ? ['open', [target]]
-      : ['xdg-open', [target]];
-  try {
-    const child = spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true });
-    child.on('error', () => {
-      process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
-    });
-    child.unref();
-  } catch {
-    process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
-  }
-}
-
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const port = Number(process.env.BROWSER_AGENT_PORT || 8765);
@@ -643,9 +662,17 @@ if (isMain) {
       process.stdout.write(`  Статус: ${DEFAULT_BRIDGE_URL}\n\n`);
 
       if (shouldOpen) {
-        const target = `${bridge.url}/pair`;
-        process.stdout.write(`[bridge] открываю ${target}\n`);
-        openInBrowser(target);
+        const target = `${bridge.url}/`;
+        const extDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'extension');
+        const how = openBrowser(target, { extensionDir: extDir });
+        if (how === 'extension') {
+          process.stdout.write('[bridge] Chrome открыт сразу с расширением — ничего загружать не нужно.\n');
+        } else if (how === 'tab') {
+          process.stdout.write('[bridge] Chrome уже запущен, поэтому открыл вкладку.\n');
+          process.stdout.write('           Если расширения в списке нет — chrome://extensions → «Загрузить распакованное».\n');
+        } else {
+          process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
+        }
       }
 
       const shutdown = () => {

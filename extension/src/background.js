@@ -145,6 +145,38 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageE
   });
 }
 
+/* --------------------------------------------------------- token discovery */
+
+// If the user never paired anything, ask the bridge for the token directly. The
+// bridge answers only to this extension's origin (the id is pinned in the
+// manifest), so a random web page cannot read it.
+function httpBase() {
+  const raw = (state.settings.bridgeUrl || DEFAULTS.bridgeUrl || '').trim();
+  try {
+    const url = new URL(raw);
+    return `${url.protocol === 'wss:' ? 'https:' : 'http:'}//${url.host}`;
+  } catch {
+    return 'http://127.0.0.1:8765';
+  }
+}
+
+async function autoPair() {
+  if ((state.settings.token || '').trim()) return false;
+  try {
+    const res = await fetch(`${httpBase()}/pair/token`, { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (!data || !data.ok || typeof data.token !== 'string' || !data.token) return false;
+    state.settings.token = data.token;
+    if (data.bridgeUrl) state.settings.bridgeUrl = data.bridgeUrl;
+    await saveSettings();
+    logActivity({ kind: 'pair', title: 'Токен получен от моста', detail: httpBase() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /* -------------------------------------------------------------- connections */
 
 function buildWsUrl() {
@@ -1525,7 +1557,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     try { state.ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }
   } else {
-    connect();
+    autoPair().then(() => connect());
   }
   const now = Date.now();
   for (const [tabId, at] of cdpSessions) {
@@ -1542,5 +1574,6 @@ chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => 
   const stored = await chrome.storage.local.get('settings');
   state.settings = { ...DEFAULTS, ...(stored.settings || {}) };
   await hasCdp();
+  await autoPair();
   connect();
 })();

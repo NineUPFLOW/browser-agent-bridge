@@ -12,7 +12,8 @@
  * One object, a list of objects, or one JSON per line inside the fence.
  */
 (function attach(root) {
-  const FENCE = /```(?:browser-tool|browser-tools|json)\s*\n([\s\S]*?)```/gi;
+  const FENCE = /```([\w-]*)\s*\n([\s\S]*?)```/gi;
+  const LABEL = /^\s*(?:```)?\s*(?:browser-tools?|json)\s*(?:\r?\n)?/i;
   const TAG = /<browser-tool>\s*([\s\S]*?)\s*<\/browser-tool>/gi;
 
   function normalizeCall(value) {
@@ -23,32 +24,42 @@
     return { tool: name, args };
   }
 
+  /** `browser-tool{"tool":…}` — what a rendered code block looks like without fences. */
+  function fromLabeledBody(body) {
+    const text = String(body || '').replace(LABEL, '');
+    const out = [];
+    const tryPush = (value) => {
+      const list = Array.isArray(value) ? value : [value];
+      for (const item of list) {
+        const call = normalizeCall(item);
+        if (call) out.push(call);
+      }
+    };
+    try {
+      tryPush(JSON.parse(text.trim()));
+      return out;
+    } catch { /* maybe one json per line */ }
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try { tryPush(JSON.parse(trimmed)); } catch { /* ignore */ }
+    }
+    return out;
+  }
+
   function fromText(text) {
     const out = [];
     const body = String(text || '');
 
     for (const block of body.matchAll(FENCE)) {
-      const inner = block[1].trim();
+      const lang = (block[1] || '').toLowerCase();
+      const inner = block[2].trim();
       if (!inner) continue;
-
-      try {
-        const parsed = JSON.parse(inner);
-        const list = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of list) {
-          const call = normalizeCall(item);
-          if (call) out.push(call);
-        }
-        continue;
-      } catch { /* not one json document, try line by line */ }
-
-      for (const line of inner.split('\n')) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith('{')) continue;
-        try {
-          const call = normalizeCall(JSON.parse(trimmed));
-          if (call) out.push(call);
-        } catch { /* ignore a broken line */ }
-      }
+      // A plain fence is only a tool block when it says so on its first line;
+      // otherwise any ```json snippet in an answer would be executed.
+      const labelled = /^(browser-tools?|json)$/.test(lang) || TOOL_BODY.test(inner);
+      if (!labelled) continue;
+      for (const call of fromLabeledBody(inner)) out.push(call);
     }
 
     for (const block of body.matchAll(TAG)) {
@@ -80,6 +91,75 @@
     return (el && (el.innerText || el.textContent) || '').trim();
   }
 
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'SVG', 'BUTTON', 'NOSCRIPT']);
+
+  function languageOf(pre, body) {
+    const code = pre.querySelector('code');
+    const fromClass = code && /language-([\w-]+)/.exec(code.className || '');
+    if (fromClass) return fromClass[1].toLowerCase();
+    const header = pre.querySelector('div > span, div > div');
+    const label = header && textOf(header);
+    if (label && /^[\w-]{2,20}$/.test(label)) return label.toLowerCase();
+    const first = String(body || '').split('\n')[0].trim();
+    if (/^[\w-]{2,20}$/.test(first)) return first.toLowerCase();
+    return '';
+  }
+
+  function codeOf(pre) {
+    const code = pre.querySelector('code');
+    return (code ? code.textContent : pre.textContent) || '';
+  }
+
+  const TOOL_LANG = /^(browser-tools?|json)$/;
+  const TOOL_BODY = /^\s*browser-tools?\s*[{[]/i;
+
+  /**
+   * Text for the parser, with every rendered code block wrapped back into
+   * fences. Chat UIs show ```browser-tool``` as a styled <pre>; the backticks
+   * are rendering, not content, so reading innerText alone loses the block.
+   */
+  function fencedText(el) {
+    if (!el) return '';
+    const pre = el.querySelector && el.querySelector('pre');
+    if (!pre) return textOf(el);
+
+    const parts = [];
+    const walk = (node) => {
+      for (const child of node.childNodes || []) {
+        if (child.nodeType === 3) {
+          parts.push(child.nodeValue);
+          continue;
+        }
+        if (child.nodeType !== 1 || SKIP.has(child.tagName)) continue;
+        if (child.tagName === 'PRE') {
+          const body = codeOf(child).replace(/\s+$/, '');
+          parts.push('\n```' + languageOf(child, body) + '\n' + body + '\n```\n');
+          continue;
+        }
+        if (child.tagName === 'BR') { parts.push('\n'); continue; }
+        const block = /^(DIV|P|LI|TR|H[1-6]|BLOCKQUOTE)$/.test(child.tagName);
+        if (block) parts.push('\n');
+        walk(child);
+        if (block) parts.push('\n');
+      }
+    };
+    walk(el);
+    return parts.join('').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  /** Tool calls that live in rendered code blocks, independent of the text pass. */
+  function callsFromElement(el) {
+    if (!el || !el.querySelectorAll) return [];
+    const out = [];
+    for (const pre of el.querySelectorAll('pre')) {
+      const body = codeOf(pre);
+      const lang = languageOf(pre, body);
+      if (!TOOL_LANG.test(lang) && !TOOL_BODY.test(body)) continue;
+      for (const call of fromLabeledBody(body)) out.push(call);
+    }
+    return out;
+  }
+
   function lastAssistantText(doc) {
     const root = doc || (typeof document !== 'undefined' ? document : null);
     if (!root) return '';
@@ -92,7 +172,7 @@
         continue;
       }
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
-        const text = textOf(nodes[i]);
+        const text = fencedText(nodes[i]);
         if (text.length > 30) return text;
       }
     }
@@ -101,7 +181,7 @@
     // our own panel and the input box.
     const candidates = [...root.querySelectorAll('div, article, section')]
       .filter((el) => !el.hasAttribute('data-browser-agent') && !el.closest('[data-browser-agent]'))
-      .map((el) => ({ el, text: textOf(el) }))
+      .map((el) => ({ el, text: fencedText(el) }))
       .filter((item) => item.text.length > 200);
     if (!candidates.length) return '';
     return candidates[candidates.length - 1].text;
@@ -163,7 +243,33 @@
     return hash + ':' + value.length;
   }
 
-  const api = { extractToolCalls: fromText, lastAssistantText, protocolPrompt, formatResult, fingerprint };
+  /** Everything the panel needs: rendered blocks first, then the text pass. */
+  function collectToolCalls(root) {
+    const doc = root || (typeof document !== 'undefined' ? document : null);
+    if (!doc) return [];
+    for (const selector of MESSAGE_SELECTORS) {
+      let nodes;
+      try { nodes = [...doc.querySelectorAll(selector)]; } catch { continue; }
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const fromBlocks = callsFromElement(nodes[i]);
+        if (fromBlocks.length) return fromBlocks;
+        const fromText_ = fromText(fencedText(nodes[i]));
+        if (fromText_.length) return fromText_;
+      }
+    }
+    return fromText(fencedText(doc.body || doc)).slice(0, 0);
+  }
+
+  const api = {
+    extractToolCalls: fromText,
+    extractFromElement: callsFromElement,
+    collectToolCalls,
+    lastAssistantText,
+    fencedText,
+    protocolPrompt,
+    formatResult,
+    fingerprint
+  };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.BrowserAgentParse = api;

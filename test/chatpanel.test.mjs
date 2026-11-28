@@ -52,6 +52,57 @@ test('args are optional and a name is required', () => {
   assert.deepEqual(plain(P.extractToolCalls('```browser-tool\n{"args":{}}\n```')), []);
 });
 
+/* The bug that made the panel silently useless on ChatGPT: the answer looked
+ * right on screen, the panel said "no browser-tool blocks". A rendered block
+ * has no backticks — the fences are markup, not text. */
+
+function fromDom(html) {
+  const dom = new JSDOM(`<!doctype html><body>${html}</body>`);
+  return dom.window.document.querySelector('[data-message-author-role="assistant"]');
+}
+
+test('a block rendered as <pre><code> is found without any backticks', () => {
+  const el = fromDom(`<div data-message-author-role="assistant"><div class="markdown">
+    <p>Сейчас посмотрю.</p>
+    <pre><div><span>browser-tool</span></div><div><code class="language-browser-tool">{"tool": "read_page", "args": {"filter": "interactive"}}</code></div></pre>
+  </div></div>`);
+
+  assert.match(P.fencedText(el), /```browser-tool/);
+  assert.deepEqual(plain(P.extractToolCalls(P.fencedText(el))),
+    [{ tool: 'read_page', args: { filter: 'interactive' } }]);
+  assert.deepEqual(plain(P.extractFromElement(el)),
+    [{ tool: 'read_page', args: { filter: 'interactive' } }]);
+});
+
+test('the language label glued to the json does not hide the call', () => {
+  const el = fromDom(`<div data-message-author-role="assistant">
+    <pre><code>browser-tool{"tool": "status", "args": {}}</code></pre>
+  </div>`);
+  assert.deepEqual(plain(P.extractFromElement(el)), [{ tool: 'status', args: {} }]);
+});
+
+test('the label in a header div and json per line both work', () => {
+  const el = fromDom(`<div data-message-author-role="assistant">
+    <pre><div><span>browser-tool</span></div><div><code>{"tool":"click","args":{"ref":"ref_2"}}
+{"tool":"read_page","args":{}}</code></div></pre>
+  </div>`);
+  assert.deepEqual(plain(P.extractFromElement(el).map((c) => c.tool)), ['click', 'read_page']);
+});
+
+test('a normal code sample in the answer is not executed', () => {
+  const el = fromDom(`<div data-message-author-role="assistant">
+    <p>Пример вызова:</p>
+    <pre><code class="language-js">const opts = { "tool": "status" };</code></pre>
+  </div>`);
+  assert.deepEqual(plain(P.extractFromElement(el)), []);
+  assert.deepEqual(plain(P.extractToolCalls(P.fencedText(el))), []);
+});
+
+test('a browser-result block pasted back into the chat is never re-run', () => {
+  const calls = P.extractToolCalls('```browser-result\n{"tool":"status","ok":true}\n```');
+  assert.deepEqual(plain(calls), []);
+});
+
 test('the result block stays compact enough to paste back', () => {
   const block = P.formatResult([{ tool: 'read_page', ok: true, result: { text: 'x'.repeat(5000) } }]);
   assert.ok(block.startsWith('```browser-result'));

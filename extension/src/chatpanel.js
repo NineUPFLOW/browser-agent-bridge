@@ -63,7 +63,7 @@
       <div class="head">
         <span class="dot" id="dot"></span>
         <span class="title">Browser Agent</span>
-        <span class="state" id="state">нет моста</span>
+        <span class="state" id="state">подключаюсь…</span>
       </div>
       <div class="body">
         <button id="prompt" title="Вставить инструкцию в чат — модель поймёт, как просить браузер">Вставить инструкцию</button>
@@ -95,27 +95,74 @@
     if (saved === '0') $('auto').checked = false;
   } catch { /* storage may be blocked on some sites */ }
 
-  const port = chrome.runtime.connect({ name: 'panel' });
-  port.onMessage.addListener((msg) => {
-    if (msg.type === 'state') applyState(msg.state || {});
-    if (msg.type === 'tool_result' && pending.has(msg.requestId)) {
-      const resolve = pending.get(msg.requestId);
-      pending.delete(msg.requestId);
-      resolve(msg);
+  // The service worker can be restarted, and reloading the extension orphans
+  // every content script that was already in a page. Both kill the port, so it
+  // is re-openable instead of being opened once at load.
+  let port = null;
+  let sawState = false;
+  let warnedOrphan = false;
+
+  function connectPort() {
+    if (port) return port;
+    try {
+      port = chrome.runtime.connect({ name: 'panel' });
+    } catch (err) {
+      port = null;
+      return null;
     }
-  });
-  port.onDisconnect.addListener(() => applyState({ ready: false }));
-  port.postMessage({ type: 'get_state' });
+    port.onMessage.addListener((msg) => {
+      if (msg.type === 'state') {
+        sawState = true;
+        applyState(msg.state || {});
+      }
+      if (msg.type === 'tool_result' && pending.has(msg.requestId)) {
+        const resolve = pending.get(msg.requestId);
+        pending.delete(msg.requestId);
+        resolve(msg);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      port = null;
+      for (const [id, resolve] of pending) {
+        resolve({ ok: false, error: { code: 'BRIDGE_DISCONNECTED', message: 'расширение перезапустилось' } });
+        pending.delete(id);
+      }
+      applyState({ ready: false, paused: false });
+      if (!warnedOrphan) {
+        warnedOrphan = true;
+        log('связь с расширением потеряна — обновите вкладку (F5)', 'err');
+      }
+    });
+    try { port.postMessage({ type: 'get_state' }); } catch { /* worker asleep */ }
+    return port;
+  }
+
+  if (!connectPort() && !warnedOrphan) {
+    // Orphaned content script: the extension was reloaded after this page was
+    // opened. Nothing the panel does can reach the worker, so say it at once.
+    warnedOrphan = true;
+    applyState({ ready: false });
+    log('расширение обновилось — обновите вкладку (F5)', 'err');
+  }
+
+  // No state after a second and a half means the panel is running against a
+  // dead worker: say so instead of leaving "подключаюсь…" on screen forever.
+  setTimeout(() => {
+    if (sawState) return;
+    applyState({ ready: false });
+    log('расширение не ответило — обновите вкладку (F5)', 'err');
+  }, 1500);
 
   // Everything runs inside the browser: no server, no token, no local process.
   // The dot therefore reports what the extension itself can do right now.
   function applyState(next) {
+    if (!stateEl || !dotEl) return;
     ready = next.ready !== false;
     cdp = next.cdp !== false;
     const paused = !!next.paused;
 
     dotEl.className = 'dot' + (!ready ? '' : paused ? ' busy' : ' on');
-    if (!ready) stateEl.textContent = 'расширение не отвечает';
+    if (!ready) stateEl.textContent = 'нет связи — F5';
     else if (paused) stateEl.textContent = 'пауза';
     else if (!cdp) stateEl.textContent = 'нужно разрешение';
     else stateEl.textContent = 'работаю в браузере';
@@ -169,6 +216,14 @@
   function callTool(name, args) {
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
+      const live = connectPort();
+      if (!live) {
+        resolve({
+          ok: false,
+          error: { code: 'NO_WORKER', message: 'нет связи с расширением — обновите вкладку (F5)' }
+        });
+        return;
+      }
       const timer = setTimeout(() => {
         if (pending.delete(requestId)) resolve({ ok: false, error: 'таймаут инструмента' });
       }, 60000);
@@ -176,7 +231,13 @@
         clearTimeout(timer);
         resolve(value);
       });
-      port.postMessage({ type: 'run_tool', name, args, requestId });
+      try {
+        live.postMessage({ type: 'run_tool', name, args, requestId });
+      } catch (err) {
+        pending.delete(requestId);
+        clearTimeout(timer);
+        resolve({ ok: false, error: { code: 'NO_WORKER', message: err.message } });
+      }
     });
   }
 
@@ -250,8 +311,7 @@
 
   async function run(watched) {
     if (busy) return;
-    const text = watched || P.lastAssistantText(document);
-    const calls = P.extractToolCalls(text);
+    const calls = watched ? P.extractToolCalls(watched) : P.collectToolCalls(document);
     if (!calls.length) {
       log('в последнем ответе нет блоков browser-tool');
       return;
@@ -316,7 +376,7 @@
     if (!text) return;
     const id = P.fingerprint(text);
     if (seen.has(id)) return;
-    const calls = P.extractToolCalls(text);
+    const calls = P.collectToolCalls(document);
     if (!calls.length) {
       seen.add(id);
       if (seen.size > seenLimit) seen = new Set([...seen].slice(-seenLimit));

@@ -15,7 +15,17 @@ const parseSrc = fs.readFileSync(fileURLToPath(new URL('../extension/src/parse-t
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function mount({ answer, state = { ready: true, cdp: true } }) {
+/**
+ * What a chat UI really puts in the DOM for a fenced block: a <pre> with the
+ * language in a header span and the body in <code>. The backticks are gone.
+ */
+const renderedAnswer = (tool, args) => '<p>Сейчас посмотрю страницу.</p>'
+  + '<pre><div class="header"><span>browser-tool</span></div>'
+  + '<div><code class="language-browser-tool">'
+  + JSON.stringify({ tool, args })
+  + '</code></div></pre>';
+
+function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false }) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <main>
       <article data-message-author-role="user">Открой пример</article>
@@ -47,7 +57,10 @@ function mount({ answer, state = { ready: true, cdp: true } }) {
 
   window.chrome = {
     runtime: {
-      connect: () => port,
+      connect: () => {
+        if (deadWorker) throw new Error('Extension context invalidated.');
+        return port;
+      },
       sendMessage: (msg) => { sent.push(msg); return Promise.resolve({ ok: true, tools: [{ name: 'read_page' }], source: 'local' }); },
       getManifest: () => ({ version: '1.1.4' })
     }
@@ -187,6 +200,61 @@ test('the automation switch flips the worker into auto mode', async () => {
   ui('nomodals').click();
   await wait(30);
   assert.ok(sent.some((m) => m.type === 'set_mode' && m.mode === 'auto'));
+
+  dom.window.close();
+});
+
+
+test('a rendered code block is run even though there are no backticks anywhere', async () => {
+  const { sent, composer, dom, ui } = mount({ answer: renderedAnswer('read_page', { filter: 'interactive' }) });
+  await wait(30);
+
+  ui('run').click();
+  await wait(60);
+
+  const run = sent.find((m) => m.type === 'run_tool');
+  assert.ok(run, 'the button found the block that the page renders as a <pre>');
+  assert.equal(run.name, 'read_page');
+  assert.match(composer.value, /```browser-result/);
+  assert.ok(!/нет блоков/.test(ui('log').textContent), 'the confusing "no blocks" line is gone');
+
+  dom.window.close();
+});
+
+test('the watcher also understands rendered blocks, not only raw fences', async () => {
+  const { sent, dom, tick } = mount({ answer: renderedAnswer('click', { ref: 'ref_3' }) });
+
+  await tick();
+  const run = sent.find((m) => m.type === 'run_tool');
+  assert.ok(run, 'nothing to click, no instruction to type');
+  assert.equal(run.name, 'click');
+
+  dom.window.close();
+});
+
+test('a block whose language label is glued to the json still counts', async () => {
+  const glued = '<pre><code>browser-tool{"tool": "status", "args": {}}</code></pre>';
+  const { sent, dom, tick } = mount({ answer: glued });
+
+  await tick();
+  const run = sent.find((m) => m.type === 'run_tool');
+  assert.ok(run, 'ChatGPT sometimes renders the label as the first text of the block');
+  assert.equal(run.name, 'status');
+
+  dom.window.close();
+});
+
+test('a dead worker says so at once instead of hanging for a minute', async () => {
+  const { ui, dom } = mount({ answer: renderedAnswer('status', {}), deadWorker: true, state: {} });
+  await wait(30);
+
+  assert.match(ui('state').textContent, /нет связи/);
+  ui('run').click();
+  await wait(60);
+
+  const logText = ui('log').textContent;
+  assert.match(logText, /обновите вкладку|F5/, 'the log tells the user what to do');
+  assert.match(logText, /✗ status/, 'the tool reports the failure instead of a fake success');
 
   dom.window.close();
 });

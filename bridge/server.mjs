@@ -25,7 +25,7 @@ export function setTunnelUrl(url) {
   tunnelUrl = url || '';
 }
 
-const VERSION = '1.1.7';
+const VERSION = '2.0.0';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {

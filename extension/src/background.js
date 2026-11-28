@@ -66,6 +66,7 @@ function preview(value, max = 300) {
 
 function snapshot() {
   return {
+    ready: true,          // the extension is the runtime; nothing external is needed
     connected: state.connected,
     cdp: state.cdp,
     paused: state.settings.paused,
@@ -729,6 +730,7 @@ const HANDLERS = {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
     const all = await chrome.tabs.query({}).catch(() => []);
     return {
+      runtime: 'extension',
       connected: state.connected,
       mode: state.settings.mode,
       paused: state.settings.paused,
@@ -1512,6 +1514,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: true });
       return;
     }
+    if (msg.type === 'request_debugger') {
+      // Chrome shows its own prompt; a page with a real button is the fallback,
+      // because the gesture is lost when the click travels through a message.
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request({ permissions: ['debugger'] });
+      } catch (err) {
+        state.lastError = 'PERMISSION: ' + String((err && err.message) || err);
+      }
+      if (granted) {
+        await hasCdp();
+        pushState();
+        sendResponse({ ok: true });
+        return;
+      }
+      const url = chrome.runtime.getURL('src/permission.html');
+      const tab = await chrome.tabs.create({ url }).catch(() => null);
+      sendResponse({ ok: false, opened: !!tab });
+      return;
+    }
+
+    if (msg.type === 'set_mode' && (msg.mode === 'auto' || msg.mode === 'ask')) {
+      state.settings.mode = msg.mode;
+      await saveSettings();
+      pushState();
+      sendResponse({ ok: true, mode: state.settings.mode });
+      return;
+    }
+
     if (msg.type === 'get_state') {
       sendResponse({ ok: true, state: snapshot() });
       return;

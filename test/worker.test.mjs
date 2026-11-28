@@ -62,7 +62,8 @@ function createChromeMock(overrides = {}) {
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.1.7' }),
+      getURL: (p) => 'chrome-extension://test/' + p,
+      getManifest: () => ({ version: '2.0.0' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
@@ -97,7 +98,7 @@ function createChromeMock(overrides = {}) {
     },
     permissions: {
       contains: async () => !!overrides.debugger,
-      request: async () => true
+      request: async (perms) => { calls.push({ api: 'permissions.request', perms }); return true; }
     },
     windows: { update: async () => ({}) },
     notifications: { create: async () => 'n1' },
@@ -234,7 +235,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.1.7');
+  assert.equal(hello.version, '2.0.0');
 });
 
 test('status tool answers over the bridge without approval', async () => {
@@ -555,7 +556,7 @@ test('the bridge page can pair the extension without any typing', async () => {
   await tick(20);
 
   assert.ok(reply && reply.ok, 'pairing succeeded');
-  assert.equal(reply.version, '1.1.7');
+  assert.equal(reply.version, '2.0.0');
   const stored = worker.calls.find((c) => c.api === 'storage.set');
   assert.equal(stored.value.settings.token, 'paired-token');
   assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=paired-token'), 'reconnects with the new token');
@@ -670,4 +671,49 @@ test('the prompt never leaves the tool list as a placeholder', async () => {
   assert.doesNotMatch(withoutList, /список придёт от моста/);
   assert.match(withoutList, /read_page/);
   assert.match(withoutList, /не вызывай/);
+});
+
+test('status says the extension itself is the runtime', async () => {
+  const worker = bootWorker({ settings: { token: '' } });
+  await tick(10);
+  const panel = attachPanel(worker);
+  panel.send({ type: 'run_tool', name: 'status', args: {}, requestId: 'r1' });
+  await tick(30);
+  const res = panel.messages.find((m) => m.type === 'tool_result');
+  assert.equal(res.ok, true);
+  assert.equal(res.result.runtime, 'extension', 'no bridge is part of the answer any more');
+  assert.equal(panel.state().ready, true, 'the panel is told the runtime is up');
+});
+
+test('the panel asks for the debugger permission and gets a yes', async () => {
+  const worker = bootWorker({ settings: { token: '' } });
+  await tick(10);
+  const res = await ask(worker, { type: 'request_debugger' });
+  assert.equal(res.ok, true);
+  const asked = worker.calls.find((c) => c.api === 'permissions.request');
+  assert.ok(asked, 'chrome.permissions.request was called');
+});
+
+test('if Chrome refuses to show the prompt a page with a real button opens', async () => {
+  const worker = bootWorker({ settings: { token: '' } });
+  worker.chrome.permissions.request = async () => false;
+  worker.chrome.tabs.create = async ({ url }) => { worker.calls.push({ api: 'tabs.create', url }); return {}; };
+  await tick(10);
+
+  const res = await ask(worker, { type: 'request_debugger' });
+  assert.equal(res.ok, false);
+  assert.equal(res.opened, true);
+  const opened = worker.calls.find((c) => c.api === 'tabs.create');
+  assert.ok(opened.url.endsWith('src/permission.html'));
+});
+
+test('the automation switch is stored, not just remembered in the panel', async () => {
+  const worker = bootWorker({ settings: { token: '' } });
+  await tick(10);
+  const res = await ask(worker, { type: 'set_mode', mode: 'auto' });
+  assert.equal(res.mode, 'auto');
+  const stored = worker.calls.filter((c) => c.api === 'storage.set').pop();
+  assert.equal(stored.value.settings.mode, 'auto');
+  await ask(worker, { type: 'set_mode', mode: 'nonsense' });
+  assert.equal(worker.calls.filter((c) => c.api === 'storage.set').pop().value.settings.mode, 'auto', 'junk is ignored');
 });

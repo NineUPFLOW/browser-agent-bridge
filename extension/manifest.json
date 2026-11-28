@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Browser Agent Bridge",
-  "version": "1.1.7",
-  "description": "Даёт любому ИИ-агенту управление браузером: вкладки, чтение страниц, клики, ввод, скриншоты.",
+  "name": "Browser Agent — браузер из любого чата",
+  "version": "2.0.0",
+  "description": "Управление браузером из любого ИИ-чата. Только расширение: без сервера, токена и установок.",
   "minimum_chrome_version": "116",
   "permissions": [
     "tabs",

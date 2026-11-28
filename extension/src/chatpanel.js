@@ -45,6 +45,16 @@
       .ok { color: #34d399; }
       .err { color: #f87171; }
       .hide { display: none; }
+      .approve { margin-top: 6px; }
+      .approve .ask {
+        margin-top: 6px; padding: 8px 10px; border: 1px solid #7c5a12; border-radius: 8px;
+        background: #2a2010; color: #f4d58a; font-size: 11.5px;
+      }
+      .approve .ask p { margin: 0 0 6px; }
+      .approve .row2 { display: flex; gap: 6px; }
+      .approve .row2 button { width: auto; margin: 0; padding: 5px 8px; font-size: 11.5px; }
+      .approve .allow { background: #166534; border-color: #166534; color: #dcfce7; }
+      .approve .deny { background: #3a1d1d; border-color: #5a2b2b; color: #fecaca; }
       .mini { position: fixed; right: 16px; bottom: 96px; z-index: 2147483646; width: 40px; height: 40px;
         border-radius: 50%; background: #2563eb; color: #fff; border: 0; cursor: pointer;
         font: 600 16px/1 -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
@@ -58,8 +68,11 @@
       <div class="body">
         <button id="prompt" title="Вставить инструкцию в чат — модель поймёт, как просить браузер">Вставить инструкцию</button>
         <button id="run" class="primary">Выполнить ответ</button>
+        <button id="permit" class="hide" title="Нужно для кликов, ввода и точных снимков">Разрешить управление</button>
+        <div id="approvals" class="approve"></div>
         <button id="hide">Свернуть</button>
         <div class="row"><label><input type="checkbox" id="auto" checked> автоматически: следить за чатом</label></div>
+        <div class="row"><label><input type="checkbox" id="nomodals"> без подтверждений</label></div>
         <div class="log" id="log"></div>
       </div>
     </div>
@@ -71,7 +84,8 @@
   const stateEl = $('state');
   const dotEl = $('dot');
 
-  let connected = false;
+  let ready = false;
+  let cdp = false;
   let busy = false;
   let pending = new Map();
   let seen = new Set();
@@ -83,20 +97,65 @@
 
   const port = chrome.runtime.connect({ name: 'panel' });
   port.onMessage.addListener((msg) => {
-    if (msg.type === 'state') setConnected(!!msg.state.connected);
+    if (msg.type === 'state') applyState(msg.state || {});
     if (msg.type === 'tool_result' && pending.has(msg.requestId)) {
       const resolve = pending.get(msg.requestId);
       pending.delete(msg.requestId);
       resolve(msg);
     }
   });
-  port.onDisconnect.addListener(() => setConnected(false));
+  port.onDisconnect.addListener(() => applyState({ ready: false }));
   port.postMessage({ type: 'get_state' });
 
-  function setConnected(value) {
-    connected = value;
-    dotEl.className = 'dot' + (connected ? ' on' : '');
-    stateEl.textContent = connected ? 'мост на связи' : 'нет моста';
+  // Everything runs inside the browser: no server, no token, no local process.
+  // The dot therefore reports what the extension itself can do right now.
+  function applyState(next) {
+    ready = next.ready !== false;
+    cdp = next.cdp !== false;
+    const paused = !!next.paused;
+
+    dotEl.className = 'dot' + (!ready ? '' : paused ? ' busy' : ' on');
+    if (!ready) stateEl.textContent = 'расширение не отвечает';
+    else if (paused) stateEl.textContent = 'пауза';
+    else if (!cdp) stateEl.textContent = 'нужно разрешение';
+    else stateEl.textContent = 'работаю в браузере';
+
+    $('permit').classList.toggle('hide', !ready || cdp || paused);
+    if (next.settings) $('nomodals').checked = next.settings.mode === 'auto';
+    renderApprovals(next.approvals || []);
+  }
+
+  function renderApprovals(list) {
+    const box = $('approvals');
+    box.textContent = '';
+    for (const item of list) {
+      const card = document.createElement('div');
+      card.className = 'ask';
+
+      const text = document.createElement('p');
+      text.textContent = item.summary || item.name;
+      card.appendChild(text);
+
+      const row = document.createElement('div');
+      row.className = 'row2';
+      const button = (label, decision, cls) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.className = cls;
+        b.addEventListener('click', () => {
+          port.postMessage({ type: 'approve', id: item.id, decision });
+          card.remove();
+        });
+        return b;
+      };
+      row.append(
+        button('Разрешить', 'once', 'allow'),
+        button('Всегда', 'always', ''),
+        button('Отклонить', 'deny', 'deny')
+      );
+      card.appendChild(row);
+      box.appendChild(card);
+    }
   }
 
   function log(text, cls) {
@@ -226,13 +285,22 @@
       log('результат в поле ввода — отправьте вручную или включите авто-отправку');
     }
 
-    stateEl.textContent = connected ? 'мост на связи' : 'нет моста';
-    dotEl.className = 'dot' + (connected ? ' on' : '');
+    applyState({ ready, cdp });
     busy = false;
     $('run').disabled = false;
   }
 
   $('run').addEventListener('click', () => run());
+
+  $('permit').addEventListener('click', async () => {
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'request_debugger' });
+      if (res && res.ok) log('разрешение выдано', 'ok');
+      else log('Chrome не показал запрос — открой вкладку с кнопкой', 'err');
+    } catch (err) {
+      log('разрешение не выдано: ' + err.message, 'err');
+    }
+  });
 
   /* --------------------------------------------------------- watch mode */
 
@@ -259,6 +327,16 @@
     await run(text);
   }
 
+  $('nomodals').addEventListener('change', async () => {
+    const mode = $('nomodals').checked ? 'auto' : 'ask';
+    try {
+      await chrome.runtime.sendMessage({ type: 'set_mode', mode });
+      log(mode === 'auto' ? 'подтверждения выключены' : 'каждое действие — с подтверждением', 'ok');
+    } catch (err) {
+      log('режим не сохранён: ' + err.message, 'err');
+    }
+  });
+
   $('auto').addEventListener('change', () => {
     try { localStorage.setItem(autoKey, $('auto').checked ? '1' : '0'); } catch { /* ignore */ }
     stateEl.textContent = $('auto').checked ? 'слежу за чатом' : 'авто выключено';
@@ -282,7 +360,7 @@
     if (putIntoChat(text)) {
       log(tools.length
         ? `инструкция в чате, инструментов: ${tools.length} (${source === 'bridge' ? 'от моста' : 'локальный список'})`
-        : 'инструкция в чате, но список инструментов пуст — запустите мост', tools.length ? 'ok' : 'err');
+        : 'инструкция в чате без списка — расширение не ответило', tools.length ? 'ok' : 'err');
     }
   });
 

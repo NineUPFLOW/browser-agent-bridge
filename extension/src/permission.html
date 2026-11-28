@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Browser Agent — разрешение на управление</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+      font: 15px/1.55 -apple-system, "Segoe UI", Roboto, sans-serif; color: #e6edf7;
+      background: #0b111a; }
+    main { width: min(560px, 90vw); }
+    h1 { font-size: 20px; margin: 0 0 10px; }
+    p { color: #9aa9c1; margin: 0 0 18px; }
+    ul { color: #9aa9c1; margin: 0 0 22px; padding-left: 20px; }
+    button { padding: 12px 20px; border: 0; border-radius: 10px; background: #2563eb;
+      color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: default; }
+    #done { margin-top: 16px; color: #34d399; min-height: 22px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Одно разрешение — и всё работает</h1>
+    <p>Клики, ввод текста и точные снимки идут через отладчик Chrome. Это право Chrome даёт только по вашему нажатию.</p>
+    <ul>
+      <li>читает и меняет страницу так же, как вы руками;</li>
+      <li>работает только пока вы разрешили, отключается одной кнопкой;</li>
+      <li>никаких серверов, токенов и установок — всё внутри браузера.</li>
+    </ul>
+    <button id="ask">Разрешить управление</button>
+    <div id="done"></div>
+  </main>
+  <script src="permission.js"></script>
+</body>
+</html>

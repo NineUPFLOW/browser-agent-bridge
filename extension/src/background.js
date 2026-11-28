@@ -98,6 +98,53 @@ async function saveSettings() {
   await chrome.storage.local.set({ settings: state.settings });
 }
 
+/* ------------------------------------------------------------------ pairing */
+
+// The bridge runs on 127.0.0.1 and pushes its token into the extension, so the
+// user never copies it by hand. Any page outside localhost is refused.
+const LOCAL_ORIGIN = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
+
+function isLocalOrigin(origin) {
+  return typeof origin === 'string' && LOCAL_ORIGIN.test(origin);
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageExternal) {
+  chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
+    const origin = sender && (sender.origin || (sender.url || '').replace(/\/[^/]*$/, ''));
+    if (!isLocalOrigin(origin)) {
+      reply({ ok: false, error: 'PAIR_ORIGIN', message: 'Спаривание разрешено только со страницы моста' });
+      return;
+    }
+    if (msg && msg.type === 'reload') {
+      reply({ ok: true });
+      setTimeout(() => { try { chrome.runtime.reload(); } catch { /* not in a worker scope */ } }, 150);
+      return true;
+    }
+
+    if (!msg || msg.type !== 'pair' || typeof msg.token !== 'string' || !msg.token.trim()) {
+      reply({ ok: false, error: 'PAIR_BAD_REQUEST', message: 'Нужен объект {type:"pair", token}' });
+      return;
+    }
+
+    state.settings.token = msg.token.trim();
+    if (typeof msg.bridgeUrl === 'string' && msg.bridgeUrl.trim()) {
+      state.settings.bridgeUrl = msg.bridgeUrl.trim();
+    }
+    saveSettings().then(() => {
+      logActivity({ kind: 'pair', title: 'Подключено к мосту', detail: origin });
+      if (state.ws) {
+        try { state.ws.close(); } catch { /* already dead */ }
+        state.ws = null;
+      }
+      state.connected = false;
+      connect();
+      pushState();
+      reply({ ok: true, version: state.version, bridgeUrl: state.settings.bridgeUrl });
+    }).catch((err) => reply({ ok: false, error: 'PAIR_SAVE', message: err.message }));
+    return true;
+  });
+}
+
 /* -------------------------------------------------------------- connections */
 
 function buildWsUrl() {

@@ -57,14 +57,15 @@ class FakeWebSocket {
 
 function createChromeMock(overrides = {}) {
   const calls = [];
-  const listeners = { connect: [], message: [], alarm: [] };
+  const listeners = { connect: [], message: [], alarm: [], external: [] };
   const store = { settings: overrides.settings || {} };
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.0.1' }),
+      getManifest: () => ({ version: '1.0.2' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
       sendMessage: async () => ({ ok: true })
     },
     storage: {
@@ -232,7 +233,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.0.1');
+  assert.equal(hello.version, '1.0.2');
 });
 
 test('status tool answers over the bridge without approval', async () => {
@@ -537,4 +538,39 @@ test('navigate back goes through the tab history', async () => {
 
   assert.equal(result.ok, true);
   assert.ok(worker.calls.find((c) => c.api === 'tabs.goBack'));
+});
+
+test('the bridge page can pair the extension without any typing', async () => {
+  const worker = await bootedWorker({ settings: { token: '' } });
+  assert.equal(worker.listeners.external.length, 1, 'worker listens for pairing messages');
+
+  let reply = null;
+  const handled = worker.listeners.external[0](
+    { type: 'pair', token: 'paired-token', bridgeUrl: 'ws://127.0.0.1:8765/agent' },
+    { origin: 'http://127.0.0.1:8765' },
+    (r) => { reply = r; }
+  );
+  assert.equal(handled, true, 'async reply is expected');
+  await tick(20);
+
+  assert.ok(reply && reply.ok, 'pairing succeeded');
+  assert.equal(reply.version, '1.0.2');
+  const stored = worker.calls.find((c) => c.api === 'storage.set');
+  assert.equal(stored.value.settings.token, 'paired-token');
+  assert.ok(FakeWebSocket.instances.at(-1).url.includes('token=paired-token'), 'reconnects with the new token');
+});
+
+test('pairing from a foreign origin is refused', async () => {
+  const worker = await bootedWorker({ settings: { token: 'keep-me' } });
+  let reply = null;
+  worker.listeners.external[0](
+    { type: 'pair', token: 'evil' },
+    { origin: 'https://evil.example' },
+    (r) => { reply = r; }
+  );
+  await tick(10);
+
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, 'PAIR_ORIGIN');
+  assert.ok(!worker.calls.some((c) => c.api === 'storage.set'), 'nothing is written');
 });

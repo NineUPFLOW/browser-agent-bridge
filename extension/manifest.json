@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent Bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Даёт любому ИИ-агенту управление браузером: вкладки, чтение страниц, клики, ввод, скриншоты.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -20,6 +20,12 @@
   "host_permissions": [
     "<all_urls>"
   ],
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1/*",
+      "http://localhost/*"
+    ]
+  },
   "background": {
     "service_worker": "src/background.js",
     "type": "module"
@@ -66,5 +72,6 @@
       "run_at": "document_idle",
       "all_frames": false
     }
-  ]
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuG5/bgOWcxfwHyEbbij1QI1BcLeervKWOm/z70DXjDPODoXrTU9UEBwM8EZPge8UjF2gwUWOqdNPRDI80uL7r+ryFZOkS15kd90QNizj0p5j7NZYE38xV8ghHRPwWYcAhg2zWC7XKhiB4Z1Ukpb9dQt0VtZkaLIr9jIJi9fSnHi9HCxE0zEQ/cXcEB0Tn5SPy2dRuZXqlWYPLY+O7ds+RlFRRkqQUXvvfZHDcRut8vWOqTOidqLUl4S8nCNwfxIKwKeqwj3hTJTCrKoksbGI0EYzsE9q7fF5iL3YrzaYSRu7zdLwfdwozrJ3boNRJFtJ8V7T3EVgtw5q/XsLGoCkuQIDAQAB"
 }

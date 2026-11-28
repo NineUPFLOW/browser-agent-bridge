@@ -1,6 +1,6 @@
 {
   "name": "browser-agent-bridge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "Chrome extension + local bridge that lets any AI agent drive the browser",
@@ -11,7 +11,9 @@
     "icons": "node scripts/make-icons.mjs",
     "test": "node --test 'test/*.test.mjs'",
     "doctor": "node scripts/doctor.mjs",
-    "pack": "node scripts/pack.mjs"
+    "pack": "node scripts/pack.mjs",
+    "agent": "node scripts/install-agent.mjs",
+    "start": "node bridge/server.mjs --open"
   },
   "devDependencies": {
     "jsdom": "^31.0.1"

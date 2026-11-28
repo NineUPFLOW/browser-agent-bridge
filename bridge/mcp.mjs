@@ -17,7 +17,7 @@ process.stdout.on('error', (err) => {
 
 const BASE = (process.env.BROWSER_AGENT_URL || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
 const TOKEN = loadToken();
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const SUPPORTED_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18'];
 
 const INSTRUCTIONS = `Browser Agent Bridge управляет настоящим Chrome пользователя.

@@ -12,6 +12,7 @@ import { TOOL_DEFINITIONS, TOOL_NAMES } from '../bridge/lib/tools.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const EXT = path.join(ROOT, 'extension');
+const BRIDGE = path.join(ROOT, 'bridge');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 
 const manifest = JSON.parse(read(EXT, 'manifest.json'));
@@ -123,5 +124,27 @@ test('pages only reference local assets that exist', () => {
       if (/^(https?:|data:|#)/.test(ref)) continue;
       assert.ok(fs.existsSync(path.join(EXT, 'src', ref)), `${file} -> missing ${ref}`);
     }
+  }
+});
+
+test('the manifest pins an extension id and only trusts localhost for pairing', () => {
+  const manifest = JSON.parse(read(EXT, 'manifest.json'));
+
+  assert.ok(manifest.key, 'a pinned key gives the extension a stable id');
+  const der = Buffer.from(manifest.key, 'base64');
+  assert.equal(der.length > 200, true, 'the key is a real RSA public key');
+
+  const matches = manifest.externally_connectable && manifest.externally_connectable.matches;
+  assert.ok(Array.isArray(matches) && matches.length, 'externally_connectable is declared');
+  for (const pattern of matches) {
+    assert.ok(/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\*$/.test(pattern),
+      `${pattern} must stay on localhost — remote pages must not be able to pair`);
+  }
+});
+
+test('every page the bridge serves is generated locally', () => {
+  for (const file of ['server.mjs', 'mcp.mjs', 'cli.mjs']) {
+    const src = read(BRIDGE, file).replace(/http:\/\/127\.0\.0\.1(:\d+)?/g, '');
+    assert.ok(!/https:\/\//.test(src), `${file} fetches something over the network`);
   }
 });

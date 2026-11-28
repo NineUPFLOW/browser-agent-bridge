@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startBridge } from '../bridge/server.mjs';
+import { extensionId } from '../bridge/lib/extension-id.mjs';
 import { TOOL_NAMES } from '../bridge/lib/tools.mjs';
 
 const TOKEN = 'test-token-0123456789';
@@ -356,4 +357,32 @@ test('MCP explains a missing bridge instead of crashing', async () => {
   } finally {
     child.kill();
   }
+});
+
+test('the pair page carries the token and the pinned extension id', async () => {
+  await withBridge(async (bridge) => {
+    const res = await fetch(`${bridge.url}/pair`);
+    assert.equal(res.status, 200);
+    const html = await res.text();
+
+    const id = extensionId();
+    assert.match(id, /^[a-p]{32}$/, 'extension id is derived from the manifest key');
+    assert.ok(html.includes(id), 'the page knows which extension to talk to');
+    assert.ok(html.includes(TOKEN), 'the page hands the token to the extension');
+    assert.ok(html.includes('chrome.runtime.sendMessage'), 'the token is pushed, not typed');
+  });
+});
+
+test('the home page points at the pair page until the extension is connected', async () => {
+  await withBridge(async (bridge) => {
+    const html = await fetch(`${bridge.url}/`).then((r) => r.text());
+    assert.ok(html.includes('/pair'), 'a single click leads to pairing');
+  });
+});
+
+test('the pair page opens before the extension knows any token', async () => {
+  await withBridge(async (bridge) => {
+    const res = await fetch(`${bridge.url}/pair`, { headers: { Authorization: 'Bearer wrong' } });
+    assert.equal(res.status, 200, 'nothing to authenticate yet — the page is the handshake');
+  });
 });

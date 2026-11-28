@@ -7,13 +7,16 @@
  * It only routes: every action still runs inside Chrome, in the extension.
  */
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WsConnection, writeHandshake, writeHttpError } from './lib/ws.mjs';
+import { extensionId } from './lib/extension-id.mjs';
+import { checkUpdate, applyUpdate, extensionVersion } from './lib/update.mjs';
 import { TOOL_DEFINITIONS, TOOL_NAMES } from './lib/tools.mjs';
 import { loadToken, DEFAULT_BRIDGE_URL } from './lib/token.mjs';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -204,6 +207,18 @@ export async function startBridge(options = {}) {
       return;
     }
 
+    if (url.pathname === '/pair') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderPair(token, bridgeUrlForHost(url)));
+      return;
+    }
+
+    if (url.pathname === '/update') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(renderUpdate(token));
+      return;
+    }
+
     if (url.pathname === '/health') {
       return json(res, 200, {
         ok: true,
@@ -227,6 +242,24 @@ export async function startBridge(options = {}) {
     const candidate = bearer(req) || req.headers['x-agent-token'] || url.searchParams.get('token');
     if (!tokenOk(candidate)) {
       return json(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Неверный токен. Возьмите его из вывода `npm run bridge`.' } });
+    }
+
+    if (url.pathname === '/v1/update/check' && req.method === 'POST') {
+      try {
+        return json(res, 200, { ok: true, ...(await checkUpdate()) });
+      } catch (err) {
+        return json(res, 502, { ok: false, error: { code: 'UPDATE_CHECK', message: err.message } });
+      }
+    }
+
+    if (url.pathname === '/v1/update/apply' && req.method === 'POST') {
+      try {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const result = await applyUpdate({ assetUrl: body.assetUrl });
+        return json(res, 200, { ok: true, ...result });
+      } catch (err) {
+        return json(res, 500, { ok: false, error: { code: 'UPDATE_APPLY', message: err.message } });
+      }
     }
 
     if (url.pathname === '/v1/tools' && req.method === 'GET') {
@@ -325,6 +358,222 @@ export async function startBridge(options = {}) {
   };
 }
 
+function bridgeUrlForHost(url) {
+  const host = (url && url.host) || '127.0.0.1:8765';
+  return `ws://${host}/agent`;
+}
+
+function renderPair(token, wsUrl) {
+  const id = extensionId();
+  const tokenJson = JSON.stringify(token);
+  const urlJson = JSON.stringify(wsUrl);
+  const idJson = JSON.stringify(id);
+
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Подключить расширение</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f17;color:#e6edf7;
+  font:15px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif;padding:24px}
+.card{max-width:560px;width:100%;background:#111827;border:1px solid #243044;border-radius:16px;padding:28px}
+h1{font-size:20px;margin:0 0 6px}
+p{margin:0 0 14px;color:#9aa9c1}
+.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12.5px;margin-bottom:16px}
+.on{background:rgba(52,211,153,.14);color:#34d399;border:1px solid rgba(52,211,153,.4)}
+.off{background:rgba(248,113,113,.12);color:#f87171;border:1px solid rgba(248,113,113,.4)}
+button{width:100%;padding:14px;border:0;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;
+  background:#2563eb;color:#fff}
+button:disabled{opacity:.6;cursor:default}
+code{color:#7dd3fc;font-size:12.5px;word-break:break-all}
+details{margin-top:18px;color:#8b9bb4;font-size:13px}
+pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:10px;overflow:auto}
+</style></head><body>
+<div class="card">
+  <h1>Подключить расширение</h1>
+  <p>Один клик — и токен из моста попадёт в расширение. Копировать ничего не нужно.</p>
+  <div class="badge off" id="state">проверяю…</div>
+  <button id="go">Подключить</button>
+  <p id="msg" style="margin-top:14px"></p>
+  <details>
+    <summary>Не сработало?</summary>
+    <p>Расширение должно быть уже загружено в Chrome (chrome://extensions → «Загрузить распакованное»).
+    Если его нет, кнопка ответит «расширение не найдено».</p>
+    <p>Ручной способ: панель → ⚙ → вставьте токен:</p>
+    <pre><code id="token"></code></pre>
+    <p>ID расширения: <code>${id || 'не задан (нет ключа в manifest)'}</code></p>
+  </details>
+</div>
+<script>
+const TOKEN = ${tokenJson};
+const BRIDGE = ${urlJson};
+const EXT_ID = ${idJson};
+const stateEl = document.getElementById('state');
+const msgEl = document.getElementById('msg');
+document.getElementById('token').textContent = TOKEN;
+
+let paired = false;
+
+async function refresh() {
+  try {
+    const res = await fetch('/health', { cache: 'no-store' });
+    const h = await res.json();
+    if (h.extension) {
+      stateEl.className = 'badge on';
+      stateEl.textContent = 'расширение подключено · v' + h.extensionVersion;
+      if (!paired) msgEl.textContent = '';
+    } else {
+      stateEl.className = 'badge off';
+      stateEl.textContent = 'расширение не подключено';
+    }
+    return h.extension;
+  } catch {
+    stateEl.className = 'badge off';
+    stateEl.textContent = 'мост не отвечает';
+    return false;
+  }
+}
+
+document.getElementById('go').addEventListener('click', async () => {
+  msgEl.textContent = '';
+  if (!EXT_ID || typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) {
+    msgEl.textContent = 'Откройте эту страницу в Chrome и убедитесь, что расширение загружено.';
+    return;
+  }
+  try {
+    chrome.runtime.sendMessage(EXT_ID, { type: 'pair', token: TOKEN, bridgeUrl: BRIDGE }, async (resp) => {
+      if (chrome.runtime.lastError) {
+        msgEl.textContent = 'Расширение не ответило: ' + chrome.runtime.lastError.message +
+          ' — загрузите папку extension в chrome://extensions и нажмите «Подключить» ещё раз.';
+        return;
+      }
+      if (!resp || !resp.ok) {
+        msgEl.textContent = 'Отказ: ' + ((resp && resp.message) || 'неизвестная причина');
+        return;
+      }
+      paired = true;
+      msgEl.textContent = 'Токен передан (расширение v' + resp.version + '). Ждём соединение…';
+      for (let i = 0; i < 20; i += 1) {
+        if (await refresh()) { msgEl.textContent = 'Готово: расширение на связи.'; return; }
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      msgEl.textContent = 'Токен передан, но соединение не поднялось — проверьте адрес моста ' + BRIDGE;
+    });
+  } catch (err) {
+    msgEl.textContent = 'Ошибка: ' + err.message;
+  }
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body></html>`;
+}
+
+function renderUpdate(token) {
+  const current = extensionVersion() || 'неизвестно';
+  const tokenJson = JSON.stringify(token);
+  const idJson = JSON.stringify(extensionId());
+
+  return `<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Обновление расширения</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0f17;color:#e6edf7;
+  font:15px/1.6 -apple-system,"Segoe UI",Roboto,sans-serif;padding:24px}
+.card{max-width:600px;width:100%;background:#111827;border:1px solid #243044;border-radius:16px;padding:28px}
+h1{font-size:20px;margin:0 0 6px}
+p{margin:0 0 12px;color:#9aa9c1}
+.version{font-size:13px;color:#8b9bb4;margin-bottom:18px}
+.version b{color:#e6edf7}
+button{width:100%;padding:14px;border:0;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;
+  background:#2563eb;color:#fff;margin-bottom:10px}
+button.secondary{background:#1f2937;color:#cbd5e1}
+button:disabled{opacity:.55;cursor:default}
+pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:12px;overflow:auto;
+  max-height:220px;font-size:12.5px;color:#9aa9c1;white-space:pre-wrap}
+#msg{min-height:24px;color:#9aa9c1;margin:6px 0 0}
+code{color:#7dd3fc}
+</style></head><body>
+<div class="card">
+  <h1>Обновление расширения</h1>
+  <p>Мост скачает новый релиз, распакует его на место и попросит Chrome перезагрузить расширение.
+  Терминал и перетаскивание папок не нужны.</p>
+  <div class="version">Сейчас: <b>v${escapeHtml(current)}</b></div>
+  <button id="check" class="secondary">Проверить обновления</button>
+  <button id="apply" style="display:none">Обновить</button>
+  <p id="msg"></p>
+  <pre id="notes" style="display:none"></pre>
+  <p style="margin-top:16px"><a href="/" style="color:#7dd3fc">← назад к мосту</a></p>
+</div>
+<script>
+const TOKEN = ${tokenJson};
+const EXT_ID = ${idJson};
+const msgEl = document.getElementById('msg');
+const notesEl = document.getElementById('notes');
+const checkBtn = document.getElementById('check');
+const applyBtn = document.getElementById('apply');
+let latest = null;
+
+async function call(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN },
+    body: JSON.stringify(body || {})
+  });
+  const data = await res.json();
+  if (!data.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + res.status));
+  return data;
+}
+
+checkBtn.addEventListener('click', async () => {
+  msgEl.textContent = 'Спрашиваю GitHub…';
+  notesEl.style.display = 'none';
+  try {
+    latest = await call('/v1/update/check');
+    if (!latest.newer) {
+      msgEl.textContent = 'Установлена последняя версия (' + latest.current + ').';
+      applyBtn.style.display = 'none';
+      return;
+    }
+    msgEl.textContent = 'Доступна ' + latest.latest + ' (у вас ' + latest.current + ').';
+    applyBtn.textContent = 'Обновить до ' + latest.latest;
+    applyBtn.style.display = '';
+    if (latest.notes) {
+      notesEl.textContent = latest.notes;
+      notesEl.style.display = '';
+    }
+  } catch (err) {
+    msgEl.textContent = 'Не получилось: ' + err.message;
+  }
+});
+
+applyBtn.addEventListener('click', async () => {
+  applyBtn.disabled = true;
+  msgEl.textContent = 'Скачиваю и распаковываю…';
+  try {
+    const done = await call('/v1/update/apply', { assetUrl: latest.assetUrl });
+    msgEl.textContent = 'Распаковано ' + done.files + ' файлов (v' + done.version +
+      '). Перезагружаю расширение…';
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage && EXT_ID) {
+      chrome.runtime.sendMessage(EXT_ID, { type: 'reload' }, () => {
+        if (chrome.runtime.lastError) {
+          msgEl.textContent = 'Файлы обновлены. Откройте chrome://extensions и нажмите ↻ у расширения.';
+        }
+      });
+    } else {
+      msgEl.textContent = 'Файлы обновлены. Откройте chrome://extensions и нажмите ↻ у расширения.';
+    }
+  } catch (err) {
+    msgEl.textContent = 'Не получилось: ' + err.message;
+    applyBtn.disabled = false;
+  }
+});
+</script>
+</body></html>`;
+}
+
 function renderHome(connected, info) {
   const rows = TOOL_DEFINITIONS.map((t) =>
     `<tr><td><code>${t.name}</code></td><td>${escapeHtml(t.description.split('.')[0])}.</td></tr>`
@@ -345,6 +594,8 @@ pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:12px;
 <h1>Browser Agent Bridge</h1>
 <div class="badge ${connected ? 'on' : 'off'}">${connected ? 'расширение подключено' + (info && info.version ? ' · v' + escapeHtml(String(info.version)) : '') : 'расширение не подключено'}</div>
 <p class="muted">Мост работает. Агент подключается по HTTP/MCP, действия выполняются в Chrome.</p>
+${connected ? '' : '<p><a href="/pair" style="color:#7dd3fc">→ Подключить расширение (один клик)</a></p>'}
+<p><a href="/update" style="color:#7dd3fc">→ Обновление расширения</a></p>
 <pre>curl -s http://127.0.0.1:8765/v1/tool \\
   -H "Authorization: Bearer $BROWSER_AGENT_TOKEN" \\
   -H "Content-Type: application/json" \\
@@ -357,10 +608,29 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function openInBrowser(target) {
+  const cmd = process.platform === 'win32'
+    ? ['cmd', ['/c', 'start', '', target]]
+    : process.platform === 'darwin'
+      ? ['open', [target]]
+      : ['xdg-open', [target]];
+  try {
+    const child = spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true });
+    child.on('error', () => {
+      process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
+    });
+    child.unref();
+  } catch {
+    process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
+  }
+}
+
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
   const port = Number(process.env.BROWSER_AGENT_PORT || 8765);
   const host = process.env.BROWSER_AGENT_HOST || '127.0.0.1';
+
+  const shouldOpen = process.argv.includes('--open') || process.env.BROWSER_AGENT_OPEN === '1';
 
   startBridge({ port, host })
     .then((bridge) => {
@@ -368,10 +638,15 @@ if (isMain) {
       process.stdout.write(`  HTTP   ${bridge.url}\n`);
       process.stdout.write(`  WS     ${bridge.wsUrl}\n`);
       process.stdout.write(`  Токен  \x1b[1m${bridge.token}\x1b[0m\n\n`);
-      process.stdout.write('  1) Вставьте токен в панели расширения (⚙ → Токен)\n');
-      process.stdout.write('  2) Агент: npm run mcp  (MCP)  или  HTTP /v1/tool\n');
-      process.stdout.write('  3) Проверка: npm run cli -- status\n\n');
+      process.stdout.write('  Расширение подключается одним кликом на странице /pair —\n');
+      process.stdout.write('  токен вводить не нужно. Агент: npm run mcp (MCP) или HTTP /v1/tool.\n\n');
       process.stdout.write(`  Статус: ${DEFAULT_BRIDGE_URL}\n\n`);
+
+      if (shouldOpen) {
+        const target = `${bridge.url}/pair`;
+        process.stdout.write(`[bridge] открываю ${target}\n`);
+        openInBrowser(target);
+      }
 
       const shutdown = () => {
         process.stdout.write('\n[bridge] остановка…\n');

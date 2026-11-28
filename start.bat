@@ -1,46 +1,38 @@
 @echo off
-chcp 65001 >nul 2>nul
-setlocal enabledelayedexpansion
+rem No Cyrillic and no parentheses here on purpose: cmd parses batch files as
+rem bytes, and a UTF-8 file with Russian text turns into "not recognized as an
+rem internal or external command". All user-facing text is printed by Node.
+setlocal
 cd /d "%~dp0"
 
-rem ---------------------------------------------------------------- Node
-rem No terminal, no installer: if Node is missing, take the portable build
-rem once and keep it in .node — nothing is written outside this folder.
-set "NODE=node"
-where node >nul 2>nul
-if not errorlevel 1 goto havenode
+set "BRIDGE_NODE=node"
+node --version >nul 2>nul
+if not errorlevel 1 goto run
 
-if exist "%~dp0.node\node.exe" (
-  set "NODE=%~dp0.node\node.exe"
-  goto havenode
-)
+set "BRIDGE_NODE=%~dp0.node\node.exe"
+if exist "%BRIDGE_NODE%" goto run
 
 echo.
-echo   Node.js не найден. Скачиваю portable Node один раз (около 30 МБ)...
+echo   Node.js not found. Downloading a portable copy, about 30 MB, once.
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; $b='https://nodejs.org/dist/latest-v22.x/'; $h=(Invoke-WebRequest $b -UseBasicParsing).Content; $f=([regex]'node-v[\d.]+-win-x64\.zip').Match($h).Value; if (-not $f) { exit 1 }; Invoke-WebRequest ($b+$f) -OutFile node.zip -UseBasicParsing; Expand-Archive -Path node.zip -DestinationPath .node-tmp -Force"
-if errorlevel 1 goto nonode
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\get-node.ps1"
+if errorlevel 1 goto fail
+if not exist "%~dp0.node\node.exe" goto fail
+set "BRIDGE_NODE=%~dp0.node\node.exe"
 
-for /d %%D in (".node-tmp\node-*-win-x64") do if not exist ".node\node.exe" move "%%D" ".node" >nul 2>nul
-rmdir /s /q ".node-tmp" >nul 2>nul
-del node.zip >nul 2>nul
-if not exist ".node\node.exe" goto nonode
-set "NODE=%~dp0.node\node.exe"
-
-:havenode
+:run
 echo.
-echo   Browser Agent Bridge работает. Это окно можно свернуть, но не закрывать.
+echo   Browser Agent Bridge is running. Minimize this window, do not close it.
 echo.
-
-"%NODE%" scripts\install-agent.mjs --yes
-"%NODE%" bridge\server.mjs
+"%BRIDGE_NODE%" scripts\install-agent.mjs --yes
+"%BRIDGE_NODE%" bridge\server.mjs %*
 pause
 exit /b 0
 
-:nonode
+:fail
 echo.
-echo   Не получилось скачать Node автоматически (нет интернета или запрет в сети).
-echo   Один раз поставьте Node.js LTS с https://nodejs.org/ и запустите этот файл снова.
+echo   Could not download Node.js. Install Node.js LTS manually from nodejs.org
+echo   and run this file again.
 echo.
 start "" https://nodejs.org/
 pause

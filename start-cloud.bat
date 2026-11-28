@@ -1,7 +1,6 @@
 @echo off
-rem Same as start.bat, plus a public tunnel for cloud agents (Claude/ChatGPT connectors).
-rem The tunnel address + a ready connector link are printed here and copied to the clipboard.
+rem Same as start.bat, plus a public tunnel for cloud connectors.
+rem ASCII only and CRLF on purpose - see the note in start.bat.
 setlocal
 cd /d "%~dp0"
-set BROWSER_AGENT_TUNNEL=1
 call "%~dp0start.bat" --tunnel

@@ -7,8 +7,10 @@
  * It only routes: every action still runs inside Chrome, in the extension.
  */
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { open as openBrowser } from './lib/browser.mjs';
+import { startTunnel } from './lib/tunnel.mjs';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WsConnection, writeHandshake, writeHttpError } from './lib/ws.mjs';
@@ -17,7 +19,13 @@ import { checkUpdate, applyUpdate, extensionVersion } from './lib/update.mjs';
 import { TOOL_DEFINITIONS, TOOL_NAMES } from './lib/tools.mjs';
 import { loadToken, DEFAULT_BRIDGE_URL } from './lib/token.mjs';
 
-const VERSION = '1.1.0';
+let tunnelUrl = '';
+
+export function setTunnelUrl(url) {
+  tunnelUrl = url || '';
+}
+
+const VERSION = '1.1.1';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -272,7 +280,7 @@ export async function startBridge(options = {}) {
     }
 
     if (url.pathname === '/') {
-      const body = renderHome(!!state.extension, state.extensionInfo);
+      const body = renderHome(!!state.extension, state.extensionInfo, token);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(body);
       return;
@@ -385,6 +393,16 @@ async function handleMcp(req, res) {
     const candidate = bearer(req) || req.headers['x-agent-token'] || url.searchParams.get('token');
     if (!tokenOk(candidate)) {
       return json(res, 401, { ok: false, error: { code: 'UNAUTHORIZED', message: 'Неверный токен. Возьмите его из вывода `npm run bridge`.' } });
+    }
+
+    if (url.pathname === '/v1/connector') {
+      const base = tunnelUrl || `http://${req.headers.host || url.host}`;
+      return json(res, 200, {
+        ok: true,
+        public: Boolean(tunnelUrl),
+        url: `${base}/mcp?token=${encodeURIComponent(token)}`,
+        mcp: `${base}/mcp`
+      });
     }
 
     if (url.pathname === '/v1/update/check' && req.method === 'POST') {
@@ -529,17 +547,17 @@ pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:10px;
 </style></head><body>
 <div class="card">
   <h1>Подключить расширение</h1>
-  <p>Один клик — и токен из моста попадёт в расширение. Копировать ничего не нужно.</p>
+  <p>Ничего вводить не нужно: токен передаётся в расширение сам.</p>
   <div class="badge off" id="state">проверяю…</div>
   <button id="go">Подключить</button>
   <p id="msg" style="margin-top:14px"></p>
   <details>
-    <summary>Не сработало?</summary>
-    <p>Расширение должно быть уже загружено в Chrome (chrome://extensions → «Загрузить распакованное»).
-    Если его нет, кнопка ответит «расширение не найдено».</p>
-    <p>Ручной способ: панель → ⚙ → вставьте токен:</p>
-    <pre><code id="token"></code></pre>
-    <p>ID расширения: <code>${id || 'не задан (нет ключа в manifest)'}</code></p>
+    <summary>Расширение не найдено?</summary>
+    <p>Значит его ещё нет в Chrome: <code>chrome://extensions</code> → «Режим разработчика» →
+    «Загрузить распакованное» → папка <code>extension</code> из архива. Это единственное, что Chrome
+    не даёт сделать за вас.</p>
+    <p>Если Chrome был закрыт, <code>start.bat</code> запускает его сразу с расширением — тогда этот
+    шаг не нужен.</p>
   </details>
 </div>
 <script>
@@ -548,7 +566,6 @@ const BRIDGE = ${urlJson};
 const EXT_ID = ${idJson};
 const stateEl = document.getElementById('state');
 const msgEl = document.getElementById('msg');
-document.getElementById('token').textContent = TOKEN;
 
 let paired = false;
 
@@ -717,7 +734,7 @@ applyBtn.addEventListener('click', async () => {
 </body></html>`;
 }
 
-function renderHome(connected, info) {
+function renderHome(connected, info, token = '') {
   const rows = TOOL_DEFINITIONS.map((t) =>
     `<tr><td><code>${t.name}</code></td><td>${escapeHtml(t.description.split('.')[0])}.</td></tr>`
   ).join('');
@@ -739,6 +756,21 @@ pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:12px;
 <p class="muted">Мост работает. Агент подключается по HTTP/MCP, действия выполняются в Chrome.</p>
 ${connected ? '' : '<p><a href="/pair" style="color:#7dd3fc">→ Подключить расширение (один клик)</a></p>'}
 <p><a href="/update" style="color:#7dd3fc">→ Обновление расширения</a></p>
+<p><a href="#" id="connector" style="color:#7dd3fc">→ Адрес для облачного агента (MCP)</a>
+<span class="muted" id="connector-out"></span></p>
+<script>
+document.getElementById('connector').addEventListener('click', async (event) => {
+  event.preventDefault();
+  const out = document.getElementById('connector-out');
+  const res = await fetch('/v1/connector', { headers: { Authorization: 'Bearer ' + ${JSON.stringify(token)} } });
+  const data = await res.json();
+  if (!data.ok) { out.textContent = 'не получилось'; return; }
+  try { await navigator.clipboard.writeText(data.url); } catch { /* clipboard may be blocked */ }
+  out.textContent = data.public
+    ? ' скопировано: ' + data.url
+    : ' (локальный адрес, туннель не запущен — для облака нужен cloudpub/ngrok) ' + data.url;
+});
+</script>
 <pre>curl -s http://127.0.0.1:8765/v1/tool \\
   -H "Authorization: Bearer $BROWSER_AGENT_TOKEN" \\
   -H "Content-Type: application/json" \\
@@ -763,10 +795,32 @@ if (isMain) {
       process.stdout.write('\n\x1b[36m◈ Browser Agent Bridge\x1b[0m\n');
       process.stdout.write(`  HTTP   ${bridge.url}\n`);
       process.stdout.write(`  WS     ${bridge.wsUrl}\n`);
-      process.stdout.write(`  Токен  \x1b[1m${bridge.token}\x1b[0m\n\n`);
+      process.stdout.write('  Токен  bridge/.token — вводить его нигде не нужно\n\n');
       process.stdout.write('  Расширение подключается одним кликом на странице /pair —\n');
       process.stdout.write('  токен вводить не нужно. Агент: npm run mcp (MCP) или HTTP /v1/tool.\n\n');
       process.stdout.write(`  Статус: ${DEFAULT_BRIDGE_URL}\n\n`);
+
+      const wantTunnel = process.argv.includes('--tunnel') || process.env.BROWSER_AGENT_TUNNEL === '1';
+      if (wantTunnel) {
+        process.stdout.write('[bridge] ищу туннель (cloudpub / ngrok / lt)…\n');
+        startTunnel(port).then((tunnel) => {
+          if (!tunnel.url) {
+            process.stdout.write('[bridge] туннель не поднялся: ' + tunnel.reason + '\n');
+            process.stdout.write('           поставьте cloudpub и запустите start-cloud.bat снова\n');
+            return;
+          }
+          setTunnelUrl(tunnel.url);
+          const connector = `${tunnel.url}/mcp?token=${encodeURIComponent(bridge.token)}`;
+          process.stdout.write(`[bridge] публичный адрес: ${tunnel.url}\n`);
+          process.stdout.write(`[bridge] адрес коннектора: ${connector}\n`);
+          if (process.platform === 'win32') {
+            try {
+              const clip = spawn('clip', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+              clip.stdin.end(connector);
+            } catch { /* clipboard is a nicety */ }
+          }
+        });
+      }
 
       if (shouldOpen) {
         const target = `${bridge.url}/`;

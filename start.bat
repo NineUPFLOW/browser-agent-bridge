@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul 2>nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
@@ -28,12 +29,11 @@ set "NODE=%~dp0.node\node.exe"
 
 :havenode
 echo.
-echo   Browser Agent Bridge: запускаю мост и открываю подключение.
-echo   Это окно должно остаться открытым: закроете — мост остановится.
+echo   Browser Agent Bridge работает. Это окно можно свернуть, но не закрывать.
 echo.
 
 "%NODE%" scripts\install-agent.mjs --yes
-"%NODE%" bridge\server.mjs --open
+"%NODE%" bridge\server.mjs
 pause
 exit /b 0
 

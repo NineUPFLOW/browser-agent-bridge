@@ -373,10 +373,11 @@ test('the pair page carries the token and the pinned extension id', async () => 
   });
 });
 
-test('the home page points at the pair page until the extension is connected', async () => {
+test('the home page never sends anyone to a pairing page', async () => {
   await withBridge(async (bridge) => {
     const html = await fetch(`${bridge.url}/`).then((r) => r.text());
-    assert.ok(html.includes('/pair'), 'a single click leads to pairing');
+    assert.ok(!html.includes('href="/pair"'), 'the extension pairs itself, a link is a detour');
+    assert.ok(html.includes('расширение ещё не подключилось'), 'the state is stated, not turned into homework');
   });
 });
 

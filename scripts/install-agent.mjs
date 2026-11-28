@@ -92,12 +92,9 @@ const results = candidates()
 const order = { written: 0, would: 1, already: 2, skip: 3 };
 results.sort((a, b) => order[a.status] - order[b.status]);
 
-process.stdout.write(`\nАгенты${apply ? '' : ' (dry run, без --yes ничего не пишется)'}:\n`);
-if (!results.length) {
-  process.stdout.write('  ни один MCP-клиент не найден — пропускаю\n');
+// Only the clients that actually changed say anything: a wall of "restart the
+// app" lines is a manual step the user never asked for.
+const written = results.filter((r) => r.status === 'written');
+if (written.length) {
+  process.stdout.write(`  подключил: ${written.map((r) => r.app).join(', ')}\n\n`);
 }
-for (const r of results) {
-  const mark = { written: '✓', would: '·', already: '·', skip: '!' }[r.status];
-  process.stdout.write(`  ${mark} ${r.app}: ${r.note}\n      ${r.file}\n`);
-}
-process.stdout.write('\n');

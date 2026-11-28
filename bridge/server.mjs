@@ -25,7 +25,7 @@ export function setTunnelUrl(url) {
   tunnelUrl = url || '';
 }
 
-const VERSION = '1.1.5';
+const VERSION = '1.1.6';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -515,6 +515,7 @@ async function handleMcp(req, res) {
     wsUrl: `ws://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}/agent`,
     callTool,
     close,
+    hasExtension: () => !!state.extension,
     get connected() { return !!state.extension; }
   };
 }
@@ -754,7 +755,7 @@ pre{background:#070c16;border:1px solid #243044;border-radius:10px;padding:12px;
 <h1>Browser Agent Bridge</h1>
 <div class="badge ${connected ? 'on' : 'off'}">${connected ? 'расширение подключено' + (info && info.version ? ' · v' + escapeHtml(String(info.version)) : '') : 'расширение не подключено'}</div>
 <p class="muted">Мост работает. Агент подключается по HTTP/MCP, действия выполняются в Chrome.</p>
-${connected ? '' : '<p><a href="/pair" style="color:#7dd3fc">→ Подключить расширение (один клик)</a></p>'}
+${connected ? '' : '<p class="muted">расширение ещё не подключилось</p>'}
 <p><a href="/update" style="color:#7dd3fc">→ Обновление расширения</a></p>
 <p><a href="#" id="connector" style="color:#7dd3fc">→ Адрес для облачного агента (MCP)</a>
 <span class="muted" id="connector-out"></span></p>
@@ -796,8 +797,8 @@ if (isMain) {
       process.stdout.write(`  HTTP   ${bridge.url}\n`);
       process.stdout.write(`  WS     ${bridge.wsUrl}\n`);
       process.stdout.write('  Токен  bridge/.token — вводить его нигде не нужно\n\n');
-      process.stdout.write('  Расширение подключается одним кликом на странице /pair —\n');
-      process.stdout.write('  токен вводить не нужно. Агент: npm run mcp (MCP) или HTTP /v1/tool.\n\n');
+      process.stdout.write('  Ничего вводить не нужно: расширение подключится само.\n');
+      process.stdout.write('  Откройте любой чат — плашка Browser Agent будет внизу справа.\n\n');
       process.stdout.write(`  Статус: ${DEFAULT_BRIDGE_URL}\n\n`);
 
       const wantTunnel = process.argv.includes('--tunnel') || process.env.BROWSER_AGENT_TUNNEL === '1';
@@ -834,6 +835,14 @@ if (isMain) {
         } else {
           process.stdout.write(`[bridge] откройте вручную: ${target}\n`);
         }
+      }
+
+      if (!bridge.hasExtension || !bridge.hasExtension()) {
+        setTimeout(() => {
+          if (bridge.hasExtension && bridge.hasExtension()) return;
+          process.stdout.write('[bridge] расширение не подключилось. Один раз: chrome://extensions →\n');
+          process.stdout.write('         «Режим разработчика» → «Загрузить распакованное» → папка extension.\n');
+        }, 8000);
       }
 
       const shutdown = () => {

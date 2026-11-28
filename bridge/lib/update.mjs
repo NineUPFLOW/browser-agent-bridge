@@ -44,7 +44,10 @@ export async function checkUpdate({ feed, fetchImpl = fetch } = {}) {
 
   const release = await res.json();
   const latest = String(release.tag_name || release.name || '').replace(/^v/, '');
-  const asset = (release.assets || []).find((a) => /extension.*\.zip$/.test(a.name)) || (release.assets || [])[0];
+  const assets = release.assets || [];
+  const zipAssets = assets.filter((a) => /\.zip$/i.test(a.name));
+  // The all-in-one archive is the one to take: it is the only asset we publish.
+  const asset = zipAssets.find((a) => /^browser-agent-bridge-\d/.test(a.name)) || zipAssets[0] || assets[0];
 
   return {
     current,
@@ -93,13 +96,30 @@ function inflateAll(buf) {
   return files;
 }
 
-/** Strip a single wrapping folder so `manifest.json` always lands at the root. */
+/**
+ * Reduce an archive to the extension subtree. The release ships one zip holding
+ * the whole project, so `extension/` is rebased to the root and everything else
+ * (bridge, launchers, docs) is dropped — this folder is loaded by Chrome as-is.
+ */
 export function normalizeEntries(files) {
-  const roots = new Set(files.map((f) => f.name.split('/')[0]));
-  const wrapped = roots.size === 1 && files.every((f) => f.name.includes('/')) && !files.some((f) => f.name === 'manifest.json');
-  return files
-    .map((f) => ({ name: wrapped ? f.name.split('/').slice(1).join('/') : f.name, data: f.data }))
-    .filter((f) => f.name && !f.name.startsWith('.'));
+  const hasNested = files.some((f) => f.name === 'extension/manifest.json');
+  let items = files;
+
+  if (hasNested) {
+    items = files
+      .filter((f) => f.name.startsWith('extension/'))
+      .map((f) => ({ name: f.name.slice('extension/'.length), data: f.data }));
+  } else {
+    const roots = new Set(files.map((f) => f.name.split('/')[0]));
+    const wrapped = roots.size === 1
+      && files.every((f) => f.name.includes('/'))
+      && !files.some((f) => f.name === 'manifest.json');
+    if (wrapped) {
+      items = files.map((f) => ({ name: f.name.split('/').slice(1).join('/'), data: f.data }));
+    }
+  }
+
+  return items.filter((f) => f.name && !f.name.startsWith('.'));
 }
 
 export async function applyUpdate({ assetUrl, target = EXT_DIR, fetchImpl = fetch } = {}) {

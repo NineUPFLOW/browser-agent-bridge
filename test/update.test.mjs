@@ -42,6 +42,16 @@ test('an update lands in the extension folder and reports its version', async ()
   assert.equal(fs.readFileSync(path.join(target, 'src', 'background.js'), 'utf8'), '// new');
 });
 
+test('the all-in-one archive only updates the extension folder', () => {
+  const normalized = normalizeEntries([
+    { name: 'extension/manifest.json', data: Buffer.from('{}') },
+    { name: 'extension/src/background.js', data: Buffer.from('x') },
+    { name: 'bridge/server.mjs', data: Buffer.from('not for chrome') },
+    { name: 'start.bat', data: Buffer.from('launcher') }
+  ]);
+  assert.deepEqual(normalized.map((f) => f.name).sort(), ['manifest.json', 'src/background.js']);
+});
+
 test('a wrapping folder in the archive is stripped', () => {
   const normalized = normalizeEntries([
     { name: 'browser-agent-bridge-1.0.2/manifest.json', data: Buffer.from('{}') },

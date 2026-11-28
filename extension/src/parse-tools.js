@@ -153,7 +153,17 @@
     return lines.join('\n');
   }
 
-  const api = { extractToolCalls: fromText, lastAssistantText, protocolPrompt, formatResult };
+  /** Cheap stable hash: identifies a message so the same answer runs once. */
+  function fingerprint(text) {
+    let hash = 5381;
+    const value = String(text || '');
+    for (let i = 0; i < value.length; i += 1) {
+      hash = ((hash << 5) + hash + value.charCodeAt(i)) | 0;
+    }
+    return hash + ':' + value.length;
+  }
+
+  const api = { extractToolCalls: fromText, lastAssistantText, protocolPrompt, formatResult, fingerprint };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.BrowserAgentParse = api;

@@ -59,7 +59,7 @@
         <button id="prompt" title="Вставить инструкцию в чат — модель поймёт, как просить браузер">Вставить инструкцию</button>
         <button id="run" class="primary">Выполнить ответ</button>
         <button id="hide">Свернуть</button>
-        <div class="row"><label><input type="checkbox" id="auto"> отправлять результат сам</label></div>
+        <div class="row"><label><input type="checkbox" id="auto" checked> автоматически: следить за чатом</label></div>
         <div class="log" id="log"></div>
       </div>
     </div>
@@ -74,6 +74,12 @@
   let connected = false;
   let busy = false;
   let pending = new Map();
+  let seen = new Set();
+  const autoKey = 'browserAgentAuto:' + location.host;
+  try {
+    const saved = localStorage.getItem(autoKey);
+    if (saved === '0') $('auto').checked = false;
+  } catch { /* storage may be blocked on some sites */ }
 
   const port = chrome.runtime.connect({ name: 'panel' });
   port.onMessage.addListener((msg) => {
@@ -104,11 +110,14 @@
   function callTool(name, args) {
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
-      pending.set(requestId, resolve);
-      port.postMessage({ type: 'run_tool', name, args, requestId });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (pending.delete(requestId)) resolve({ ok: false, error: 'таймаут инструмента' });
       }, 60000);
+      pending.set(requestId, (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      });
+      port.postMessage({ type: 'run_tool', name, args, requestId });
     });
   }
 
@@ -146,6 +155,19 @@
     return true;
   }
 
+  function pressEnter(el) {
+    const target = el || inputBox();
+    if (!target) return false;
+    const make = (type) => new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true
+    });
+    target.focus();
+    target.dispatchEvent(make('keydown'));
+    target.dispatchEvent(make('keypress'));
+    target.dispatchEvent(make('keyup'));
+    return true;
+  }
+
   function pressSend() {
     const selectors = [
       'button[data-testid="send-button"]',
@@ -162,14 +184,14 @@
         return true;
       }
     }
-    return false;
+    return pressEnter(inputBox());
   }
 
   /* ---------------------------------------------------------------- flow */
 
-  async function run() {
+  async function run(watched) {
     if (busy) return;
-    const text = P.lastAssistantText(document);
+    const text = watched || P.lastAssistantText(document);
     const calls = P.extractToolCalls(text);
     if (!calls.length) {
       log('в последнем ответе нет блоков browser-tool');
@@ -210,7 +232,39 @@
     $('run').disabled = false;
   }
 
-  $('run').addEventListener('click', run);
+  $('run').addEventListener('click', () => run());
+
+  /* --------------------------------------------------------- watch mode */
+
+  // The point of watching: an agent chat (OpenHands, Claude Code web, anything
+  // that answers in the page) needs no instruction and no clicks — its answer
+  // arrives, the blocks run, the result goes back into the chat by itself.
+  const seenLimit = 200;
+
+  async function tick() {
+    if (busy || !$('auto').checked) return;
+    if (!$('auto').checked || document.hidden) return;
+    const text = P.lastAssistantText(document);
+    if (!text) return;
+    const id = P.fingerprint(text);
+    if (seen.has(id)) return;
+    const calls = P.extractToolCalls(text);
+    if (!calls.length) {
+      seen.add(id);
+      if (seen.size > seenLimit) seen = new Set([...seen].slice(-seenLimit));
+      return;
+    }
+    seen.add(id);
+    log(`новый ответ: ${calls.length} вызов(а)`);
+    await run(text);
+  }
+
+  $('auto').addEventListener('change', () => {
+    try { localStorage.setItem(autoKey, $('auto').checked ? '1' : '0'); } catch { /* ignore */ }
+    stateEl.textContent = $('auto').checked ? 'слежу за чатом' : 'авто выключено';
+  });
+
+  setInterval(() => { tick().catch(() => {}); }, 1200);
 
   async function toolList() {
     try {

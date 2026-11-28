@@ -47,11 +47,10 @@ npm run agent      # прописать MCP в установленные кли
 
 Облако не видит `127.0.0.1`. Два пути, подробно — в [docs/CLOUD-AGENTS.md](docs/CLOUD-AGENTS.md):
 
-* **Панель в чате** (ChatGPT, Claude.ai, Gemini, DeepSeek, Kimi, z.ai, Qwen, Arena, Meta AI,
-  OpenHands Canvas, Perplexity, Grok, Copilot, Mistral). Открываете чат — плашка **Browser Agent**
-  внизу справа; «Вставить инструкцию» → задача → «Выполнить ответ». Модель пишет блок
-  `browser-tool`, расширение его исполняет и возвращает `browser-result`. Ни ключей, ни публичного
-  адреса.
+* **Агентские чаты** (OpenHands, Claude Code web, ChatGPT, Claude.ai, Gemini, Copilot, Grok, Poe,
+  lovable, bolt, v0, replit). Панель **следит за чатом сама**: ответ агента с блоками
+  `browser-tool` выполняется автоматически, результат возвращается в чат. Ни инструкции, ни
+  кнопок, ни ключей, ни публичного адреса.
 * **MCP-коннектор** для агентов с remote MCP: мост отдаёт `POST /mcp` (JSON-RPC, 35 инструментов),
   наружу — через туннель (`cloudpub 8765`, `ngrok http 8765`), в коннекторе URL
   `https://<туннель>/mcp` + `Authorization: Bearer <токен>`.

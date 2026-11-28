@@ -11,7 +11,9 @@ const DEFAULTS = {
   paused: false,
   allowEval: true,
   badge: true,
-  blockedHosts: []        // e.g. ['bank.example.com']
+  blockedHosts: [],       // e.g. ['bank.example.com']
+  policy: {},             // tool or category -> 'allow' | 'ask' | 'deny'
+  domainPolicy: {}        // hostname -> same table, wins over the global one
 };
 
 const READONLY = new Set([
@@ -43,6 +45,10 @@ const state = {
   lastTabId: null,
   lastError: null,
   cdp: false,
+  snapshots: new Map(),   // tabId -> { at, url, title, items: Map }
+  locks: new Map(),       // tabId -> Promise chain tail
+  cancelled: new Set(),   // request ids the caller gave up on
+  sessions: new Map(),    // agentId -> { agentId, capabilities, createdAt, lastActivity }
   version: chrome.runtime.getManifest().version
 };
 
@@ -232,6 +238,14 @@ function connect() {
       return;
     }
     if (msg.type === 'tool') handleBridgeCall(msg);
+    else if (msg.type === 'cancel') {
+      // Stops a wait loop at its next tick. A CDP call already in flight finishes;
+      // the caller was told that when it cancelled.
+      state.cancelled.add(msg.id);
+      setTimeout(() => state.cancelled.delete(msg.id), 120000);
+      const waiting = state.pending.get(msg.id);
+      if (waiting) { clearTimeout(waiting.timer); state.pending.delete(msg.id); waiting.reject(new ToolError('CANCELLED', 'Отменено вызывающей стороной')); }
+    }
     else if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
   };
 
@@ -265,11 +279,14 @@ function failAllPending(code, message) {
 
 async function handleBridgeCall(msg) {
   const { id, name, args } = msg;
+  state.cancelled.delete(id);
   try {
-    const result = await runTool(name, args || {});
+    const result = await runTool(name, args || {}, id);
     reply(id, true, result);
   } catch (err) {
     reply(id, false, null, err);
+  } finally {
+    state.cancelled.delete(id);
   }
 }
 
@@ -673,9 +690,60 @@ function summarize(name, args) {
   }
 }
 
+/* ------------------------------------------------------------------ policy */
+
+// Categories exist so a policy can be written once for a class of actions.
+const DANGEROUS = new Set(['download', 'eval', 'javascript_tool', 'upload_file', 'notify']);
+const CATEGORY = (name) => (DANGEROUS.has(name) ? 'dangerous' : 'normal');
+
+/**
+ * Effective policy for one call. Precedence: the tool itself, then its category,
+ * then the catch-all. 'deny' wins over 'ask' wins over 'allow' at equal weight,
+ * so a domain rule can never loosen a deny.
+ */
+function decide(name, args, tab) {
+  const table = state.settings.policy || {};
+  const host = (() => {
+    try { return new URL((tab && tab.url) || '').hostname; } catch { return ''; }
+  })();
+
+  const domain = host ? (state.settings.domainPolicy || {})[host] || {} : {};
+  const layers = [domain, table];
+
+  for (const layer of layers) {
+    for (const key of [name, CATEGORY(name), '*']) {
+      const value = layer && layer[key];
+      if (value === 'deny') return { policy: 'deny', source: key };
+      if (value === 'ask') return { policy: 'ask', source: key };
+      if (value === 'allow') return { policy: 'allow', source: key };
+    }
+  }
+  if (READONLY.has(name)) return { policy: 'allow', source: 'readonly' };
+  if (DANGEROUS.has(name)) return { policy: 'ask', source: 'dangerous-default' };
+  return state.settings.mode === 'auto'
+    ? { policy: 'allow', source: 'mode-auto' }
+    : { policy: 'ask', source: 'mode-ask' };
+}
+
+/** One mutating action per tab at a time: two types into one field cannot interleave. */
+async function withTabLock(tabId, fn) {
+  const key = tabId == null ? 'global' : String(tabId);
+  const tail = state.locks.get(key) || Promise.resolve();
+  let release;
+  const mine = new Promise((r) => { release = r; });
+  state.locks.set(key, tail.then(() => mine));
+  await tail.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (state.locks.get(key) === mine) state.locks.delete(key);
+  }
+}
+
 /* ------------------------------------------------------------------ runner */
 
-async function runTool(name, args) {
+async function runTool(name, args, requestId = '') {
   const handler = HANDLERS[name];
   if (!handler) throw new ToolError('UNKNOWN_TOOL', `Неизвестный инструмент: ${name}`);
 
@@ -689,11 +757,23 @@ async function runTool(name, args) {
 
   let tab = null;
   try {
-    if (!READONLY.has(name) && state.settings.mode !== 'auto') {
+    if (!READONLY.has(name)) {
       try { tab = await getTab(args); } catch { tab = null; }
-      await requestApproval(name, args, tab);
+      if (tab && state.settings.blockedHosts.some((h) => h && tab.url && tab.url.includes(h))) {
+        throw new ToolError('BLOCKED_HOST', `Сайт ${tab.url} в списке запрещённых.`);
+      }
+      const verdict = decide(name, args, tab);
+      if (verdict.policy === 'deny') {
+        throw new ToolError('POLICY_DENIED', `Политика запрещает ${name} (${verdict.source}).`);
+      }
+      if (verdict.policy === 'ask') await requestApproval(name, args, tab);
     }
-    const result = await handler(args);
+    if (requestId && state.cancelled.has(requestId)) {
+      throw new ToolError('CANCELLED', 'Запрос отменён до выполнения.');
+    }
+    const result = READONLY.has(name)
+      ? await handler(args)
+      : await withTabLock(tab ? tab.id : null, () => handler(args));
     logActivity({
       name,
       ok: true,
@@ -1208,6 +1288,57 @@ const HANDLERS = {
     return HANDLERS.tab_activate({ tabId: args.tabId });
   },
 
+  async page_diff(args) {
+    const tab = await getTab(args);
+    assertActionable(tab);
+    await ensureContent(tab);
+
+    const snapshotOf = (res) => {
+      const items = new Map();
+      for (const item of res.refs || []) {
+        const key = `${item.role || ''}|${item.name || item.text || ''}`;
+        items.set(key, { role: item.role, name: item.name || item.text || '', ref: item.ref });
+      }
+      return { at: Date.now(), url: res.url, title: res.title, items };
+    };
+
+    const fresh = snapshotOf(await sendToTab(tab.id, 'OH_EXTRACT', { format: 'tree', filter: 'interactive', maxRefs: 400 }));
+    const previous = state.snapshots.get(tab.id);
+
+    const stale = previous && Date.now() - previous.at > 30 * 60 * 1000;
+    if (args.reset || !previous || stale) {
+      state.snapshots.set(tab.id, fresh);
+      return {
+        tabId: tab.id, baseline: true, url: fresh.url, title: fresh.title,
+        elementCount: fresh.items.size,
+        addedElements: [], removedElements: [], changedElements: [],
+        textChanges: [], navigationChanged: false, titleChanged: false
+      };
+    }
+
+    const added = [];
+    const removed = [];
+    for (const [key, item] of fresh.items) if (!previous.items.has(key)) added.push(item);
+    for (const [key, item] of previous.items) if (!fresh.items.has(key)) removed.push(item);
+
+    state.snapshots.set(tab.id, fresh);
+    return {
+      tabId: tab.id,
+      baseline: false,
+      url: fresh.url,
+      title: fresh.title,
+      elementCount: fresh.items.size,
+      addedElements: added.slice(0, 50),
+      removedElements: removed.slice(0, 50),
+      changedElements: [],           // identity is role+name, so a change reads as add+remove
+      textChanges: [{ from: previous.title, to: fresh.title }].filter((c) => c.from !== c.to),
+      navigationChanged: previous.url !== fresh.url,
+      titleChanged: previous.title !== fresh.title,
+      since: previous.at,
+      counts: { added: added.length, removed: removed.length }
+    };
+  },
+
   async get_page_text(args) {
     const tab = await getTab(args);
     assertActionable(tab);
@@ -1611,6 +1742,7 @@ chrome.debugger.onDetach.addListener((source) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   cdpSessions.delete(tabId);
+  state.snapshots.delete(tabId);
 });
 
 chrome.alarms.create('oh-keepalive', { periodInMinutes: 0.5 });

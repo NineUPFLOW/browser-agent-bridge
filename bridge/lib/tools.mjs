@@ -123,6 +123,19 @@ export const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'page_diff',
+    description:
+      'Что изменилось на странице с прошлого вызова: добавленные и исчезнувшие элементы, смена текста, URL и заголовка. Дешевле, чем читать страницу заново.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: tabProp,
+        reset: { type: 'boolean', description: 'Забыть прошлый снимок и начать сравнение заново.' }
+      },
+      additionalProperties: false
+    }
+  },
+  {
     name: 'read_page',
     description: 'Дерево доступности страницы: по строке на элемент, у интерактивных — ссылка вида [ref_12]. Так видит страницу скринридер, поэтому текст и роли надёжнее, чем у сырого HTML.',
     inputSchema: {

@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck && npm run lint && npm test
+      - run: npm run package:browser
+      - name: Publish one archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./extension/manifest.json").version')
+          zip="dist/browser-agent-${version}.zip"
+          sha=$(sha256sum "$zip" | cut -d' ' -f1)
+          echo "$sha  $(basename "$zip")" > dist/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$zip" dist/SHA256SUMS.txt \
+            --title "$GITHUB_REF_NAME" --generate-notes

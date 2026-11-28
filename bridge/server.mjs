@@ -25,7 +25,8 @@ export function setTunnelUrl(url) {
   tunnelUrl = url || '';
 }
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
+const PROTOCOL_VERSION = '1.0';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {
@@ -100,7 +101,7 @@ export async function startBridge(options = {}) {
     return timingSafeEqual(a, b);
   }
 
-  function callTool(name, args, timeoutMs = 90000) {
+  function callTool(name, args, timeoutMs = 90000, externalId = '') {
     if (!TOOL_NAMES.includes(name)) {
       throw new BridgeError('UNKNOWN_TOOL', `Неизвестный инструмент: ${name}`, 400);
     }
@@ -112,10 +113,10 @@ export async function startBridge(options = {}) {
       );
     }
 
-    const id = randomUUID();
+    const id = externalId || randomUUID();
     const conn = state.extension;
 
-    return new Promise((resolve, reject) => {
+    const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         state.pending.delete(id);
         reject(new BridgeError('TIMEOUT', `Инструмент ${name} не ответил за ${timeoutMs} мс`, 504));
@@ -130,6 +131,21 @@ export async function startBridge(options = {}) {
         reject(new BridgeError('SEND_FAILED', 'Не удалось отправить команду расширению', 502));
       }
     });
+
+    promise.id = id;
+    return promise;
+  }
+
+  /** Best effort: the extension stops the wait loop, a CDP call already in
+   *  flight still finishes there. Callers are told exactly that. */
+  function cancelTool(id) {
+    const pending = state.pending.get(id);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    state.pending.delete(id);
+    if (state.extension) state.extension.send({ id, type: 'cancel' });
+    pending.reject(new BridgeError('CANCELLED', 'Запрос отменён вызывающей стороной', 499));
+    return true;
   }
 
   function attach(conn) {
@@ -431,6 +447,33 @@ async function handleMcp(req, res) {
       });
     }
 
+    if (url.pathname === '/v1/capabilities') {
+      return json(res, 200, {
+        ok: true,
+        protocolVersion: PROTOCOL_VERSION,
+        bridgeVersion: VERSION,
+        connected: !!state.extension,
+        transports: ['http', 'websocket', 'sse', 'mcp', 'cli'],
+        features: { cancel: true, events: true, batches: true, safeMode: true, timeout: true },
+        limits: { maxToolTimeoutMs: 300000, defaultToolTimeoutMs: 90000 },
+        tools: TOOL_NAMES
+      });
+    }
+
+    if (url.pathname === '/v1/cancel' && req.method === 'POST') {
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)) || '{}');
+      } catch (err) {
+        return json(res, 400, { ok: false, success: false, error: { code: 'BAD_JSON', message: err.message } });
+      }
+      const stopped = cancelTool(String(body.id || ''));
+      return json(res, stopped ? 200 : 404, {
+        ok: stopped, success: stopped, id: body.id || null,
+        error: stopped ? null : { code: 'NOT_PENDING', message: 'Запроса с таким id нет' }
+      });
+    }
+
     if (url.pathname === '/v1/tool' && req.method === 'POST') {
       let body;
       try {
@@ -438,12 +481,27 @@ async function handleMcp(req, res) {
       } catch (err) {
         return json(res, 400, { ok: false, error: { code: 'BAD_JSON', message: 'Некорректный JSON: ' + err.message } });
       }
+      const action = body.action || body.name;
+      const params = body.params || body.args || {};
+      const requestedId = typeof body.id === 'string' && body.id ? body.id : '';
+      let call;
       try {
-        const result = await callTool(body.name, body.args || {}, body.timeoutMs);
-        return json(res, 200, { ok: true, result });
+        call = callTool(action, params, body.timeoutMs, requestedId);
+      } catch (err) {
+        return json(res, err.status || 400, {
+          ok: false, success: false, id: requestedId || null,
+          protocolVersion: PROTOCOL_VERSION, result: null,
+          error: { code: err.code || 'TOOL_FAILED', message: err.message }
+        });
+      }
+      try {
+        const result = await call;
+        return json(res, 200, {
+          ok: true, success: true, id: call.id, protocolVersion: PROTOCOL_VERSION, result, error: null
+        });
       } catch (err) {
         return json(res, err.status || 500, {
-          ok: false,
+          ok: false, success: false, id: call.id, protocolVersion: PROTOCOL_VERSION, result: null,
           error: { code: err.code || 'TOOL_FAILED', message: err.message }
         });
       }

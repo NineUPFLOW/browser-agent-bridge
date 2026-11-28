@@ -10,3 +10,11 @@ dist/
 .node/
 .node-tmp/
 node.zip
+.env
+.env.*
+!.env.example
+coverage/
+*.log
+native/run-native.cmd
+native/run-native.sh
+native/com.browser_agent.bridge.json

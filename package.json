@@ -1,24 +1,33 @@
 {
   "name": "browser-agent-bridge",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Chrome extension + local bridge that lets any AI agent drive the browser",
   "scripts": {
+    "start": "node bridge/server.mjs --open",
     "bridge": "node bridge/server.mjs",
     "mcp": "node bridge/mcp.mjs",
-    "cli": "node bridge/cli.mjs",
-    "icons": "node scripts/make-icons.mjs",
-    "test": "node --test 'test/*.test.mjs'",
-    "doctor": "node scripts/doctor.mjs",
-    "pack": "node scripts/pack.mjs",
+    "cli": "node bin/agent-browser.mjs",
     "agent": "node scripts/install-agent.mjs",
-    "start": "node bridge/server.mjs --open"
+    "icons": "node scripts/make-icons.mjs",
+    "typecheck": "node scripts/typecheck.mjs",
+    "lint": "node scripts/lint.mjs",
+    "test": "node --test 'test/*.test.mjs'",
+    "test:e2e": "node --test 'test/*.test.mjs'",
+    "doctor": "node bin/agent-browser.mjs doctor",
+    "package": "node scripts/pack.mjs",
+    "package:browser": "node scripts/pack-browser.mjs",
+    "pack": "node scripts/pack.mjs",
+    "pack:browser": "node scripts/pack-browser.mjs"
   },
   "devDependencies": {
     "jsdom": "^31.0.1"
   },
   "engines": {
     "node": ">=18"
+  },
+  "bin": {
+    "agent-browser": "bin/agent-browser.mjs"
   }
 }

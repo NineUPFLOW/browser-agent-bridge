@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18', '20', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: syntax and module graph
+        run: npm run typecheck
+      - name: repository rules
+        run: npm run lint
+      - name: tests
+        run: npm test
+
+  manifest:
+    name: manifest and archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Manifest V3 is valid
+        run: |
+          node -e '
+            const m = require("./extension/manifest.json");
+            if (m.manifest_version !== 3) throw new Error("not MV3");
+            if ((m.permissions || []).includes("debugger")) throw new Error("debugger must stay optional");
+            if (!m.background || !m.background.service_worker) throw new Error("no service worker");
+            for (const file of [m.background.service_worker, m.side_panel.default_path]) {
+              if (!require("node:fs").existsSync("extension/" + file)) throw new Error("missing " + file);
+            }
+            console.log("manifest ok", m.version);
+          '
+      - name: Package both archives
+        run: npm run package && npm run package:browser
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-agent-${{ github.sha }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # history matters: a committed secret stays committed
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: repository secret rules
+        run: node scripts/lint.mjs

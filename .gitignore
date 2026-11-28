@@ -4,3 +4,5 @@ screenshot-*.png
 npm-debug.log*
 .DS_Store
 .openhands/
+incoming/
+receive/.token

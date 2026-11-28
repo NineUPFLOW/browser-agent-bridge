@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Browser Agent Bridge</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="head">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">◈</div>
+        <div class="brand-text">
+          <h1>Browser Agent Bridge</h1>
+          <div class="status">
+            <span class="dot" id="dot"></span>
+            <span id="statusText">Нет связи с мостом</span>
+          </div>
+        </div>
+      </div>
+      <div class="head-actions">
+        <button id="btnPause" class="btn ghost" title="Остановить агента">Пауза</button>
+        <button id="btnSettings" class="btn ghost" title="Настройки" aria-label="Настройки">⚙</button>
+      </div>
+    </header>
+
+    <div id="onboarding" class="card onboard hidden">
+      <h2>Быстрый старт</h2>
+      <ol>
+        <li>В терминале: <code>npm run bridge</code></li>
+        <li>Скопируйте токен из вывода моста.</li>
+        <li>Вставьте его в поле «Токен» в настройках ниже.</li>
+        <li>Подключите агента: <code>npm run mcp</code> (MCP) или HTTP API на <code>127.0.0.1:8765</code>.</li>
+      </ol>
+    </div>
+
+    <section id="approvals" class="approvals"></section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Активность</h2>
+        <span id="actMeta" class="muted"></span>
+      </div>
+      <ul id="activity" class="activity">
+        <li class="empty">Пока пусто. Действия агента появятся здесь.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Ручной вызов</h2>
+        <span class="muted">проверка без агента</span>
+      </div>
+      <div class="row">
+        <select id="toolName"></select>
+        <button id="btnRun" class="btn">Выполнить</button>
+      </div>
+      <textarea id="toolArgs" rows="3" spellcheck="false" aria-label="Аргументы JSON">{}</textarea>
+      <pre id="toolOut" class="out hidden"></pre>
+    </section>
+
+    <section id="settings" class="card hidden">
+      <div class="card-head"><h2>Настройки</h2></div>
+
+      <label class="field">
+        <span>Адрес моста (WebSocket)</span>
+        <input id="bridgeUrl" type="text" spellcheck="false" placeholder="ws://127.0.0.1:8765/agent" />
+      </label>
+
+      <label class="field">
+        <span>Токен</span>
+        <input id="token" type="text" spellcheck="false" placeholder="из вывода npm run bridge" />
+      </label>
+
+      <label class="field">
+        <span>Режим подтверждения</span>
+        <select id="mode">
+          <option value="ask">Спрашивать перед каждым действием</option>
+          <option value="auto">Выполнять без спроса</option>
+        </select>
+      </label>
+
+      <label class="check">
+        <input id="allowEval" type="checkbox" />
+        <span>Разрешить выполнение JS на странице (<code>eval</code>)</span>
+      </label>
+
+      <label class="check">
+        <input id="badge" type="checkbox" />
+        <span>Показывать плашку «ИИ управляет вкладкой»</span>
+      </label>
+
+      <label class="field">
+        <span>Запрещённые хосты (по одному в строке)</span>
+        <textarea id="blockedHosts" rows="3" spellcheck="false" placeholder="bank.example.com"></textarea>
+      </label>
+
+      <div class="row">
+        <button id="btnSave" class="btn">Сохранить</button>
+        <button id="btnCdp" class="btn ghost">Включить отладку страниц</button>
+        <button id="btnReconnect" class="btn ghost">Переподключить</button>
+      </div>
+      <p class="hint" id="cdpHint">
+        Отладка страниц (CDP) даёт настоящие события мыши и клавиатуры, полные скриншоты и обход CSP.
+        Chrome покажет предупреждение о подключении отладчика.
+      </p>
+    </section>
+
+    <footer class="foot">
+      <span id="version"></span>
+      <span class="muted">Локальный мост, никаких облаков</span>
+    </footer>
+  </div>
+  <script src="panel.js"></script>
+</body>
+</html>

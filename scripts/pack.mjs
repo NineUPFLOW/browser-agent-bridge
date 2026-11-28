@@ -13,7 +13,6 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const EXT = path.join(ROOT, 'extension');
 const manifest = JSON.parse(fs.readFileSync(path.join(EXT, 'manifest.json'), 'utf8'));
 const version = manifest.version;
-const PREFIX = `browser-agent-bridge-${version}`;
 const OUT_DIR = path.join(ROOT, 'dist');
 const OUT = path.join(OUT_DIR, `browser-agent-bridge-extension-${version}.zip`);
 
@@ -115,7 +114,9 @@ const files = sources.map((full) => {
   const rel = path.relative(EXT, full).split(path.sep).join('/');
   const stat = fs.statSync(full);
   return {
-    name: `${PREFIX}/${rel}`,
+    // Files sit at the zip root: after "Extract All" Windows makes one folder
+    // named after the zip, and that folder is the one to load unpacked.
+    name: rel,
     data: fs.readFileSync(full),
     mode: stat.mode
   };
@@ -131,6 +132,10 @@ fs.writeFileSync(
   `${sum}  ${path.basename(OUT)}\n`
 );
 
+if (!files.some((f) => f.name === 'manifest.json')) {
+  throw new Error('manifest.json must sit at the zip root — Chrome loads the folder that holds it');
+}
+
 process.stdout.write(`${path.relative(ROOT, OUT)} — ${files.length} файлов, ${(zip.length / 1024).toFixed(0)} КБ\n`);
 process.stdout.write(`sha256 ${sum}\n`);
-process.stdout.write(`Распакуйте и загрузите папку ${PREFIX}/ в chrome://extensions\n`);
+process.stdout.write('Распакуйте архив и выберите папку, в которой лежит manifest.json\n');

@@ -62,7 +62,7 @@ function createChromeMock(overrides = {}) {
 
   const chrome = {
     runtime: {
-      getManifest: () => ({ version: '1.0.0' }),
+      getManifest: () => ({ version: '1.0.1' }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       sendMessage: async () => ({ ok: true })
@@ -232,7 +232,7 @@ test('boots, connects with the token and says hello', async () => {
   assert.match(worker.ws.url, /token=abc123/);
   const hello = worker.ws.sent.find((m) => m.type === 'hello');
   assert.ok(hello, 'hello frame must be sent');
-  assert.equal(hello.version, '1.0.0');
+  assert.equal(hello.version, '1.0.1');
 });
 
 test('status tool answers over the bridge without approval', async () => {

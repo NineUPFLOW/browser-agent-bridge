@@ -13,7 +13,7 @@ import { WsConnection, writeHandshake, writeHttpError } from './lib/ws.mjs';
 import { TOOL_DEFINITIONS, TOOL_NAMES } from './lib/tools.mjs';
 import { loadToken, DEFAULT_BRIDGE_URL } from './lib/token.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const MAX_BODY = 2 * 1024 * 1024;
 
 export class BridgeError extends Error {

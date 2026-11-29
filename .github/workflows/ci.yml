@@ -51,7 +51,8 @@ jobs:
           node -e '
             const m = require("./extension/manifest.json");
             if (m.manifest_version !== 3) throw new Error("not MV3");
-            if ((m.permissions || []).includes("debugger")) throw new Error("debugger must stay optional");
+            if (!(m.permissions || []).includes("debugger")) throw new Error("debugger must be required: Chrome rejects it in optional_permissions");
+            if ((m.optional_permissions || []).includes("debugger")) throw new Error("debugger may not be optional");
             if (!m.background || !m.background.service_worker) throw new Error("no service worker");
             for (const file of [m.background.service_worker, m.side_panel.default_path]) {
               if (!require("node:fs").existsSync("extension/" + file)) throw new Error("missing " + file);

@@ -52,13 +52,16 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'tabs_create',
-    description: 'Открыть новую вкладку (синоним tab_open).',
+    description: 'Открыть новую вкладку (синоним tab_open). С window:true — в отдельном параллельном окне.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Адрес. Можно без схемы; фраза без точки станет поиском.' },
         active: { type: 'boolean', description: 'Сделать активной (по умолчанию да).' },
-        wait: { type: 'string', enum: ['load', 'none'] }
+        wait: { type: 'string', enum: ['load', 'none'] },
+        window: { type: 'boolean', description: 'Открыть в отдельном параллельном окне рядом с текущим — видно и чат, и рабочую вкладку одновременно.' },
+        width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию ~половина текущего).' },
+        height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }
     }
   },
@@ -74,13 +77,16 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'tab_open',
-    description: 'Открыть новую вкладку. url можно не указывать (пустая вкладка).',
+    description: 'Открыть новую вкладку. url можно не указывать (пустая вкладка). С window:true вкладка откроется отдельным параллельным окном рядом с текущим.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Адрес. Можно без схемы: "example.com" станет https://example.com, а фраза без точки — поиском DuckDuckGo.' },
         active: { type: 'boolean', description: 'Сделать вкладку активной (по умолчанию да).' },
-        wait: { type: 'string', enum: ['load', 'none'], description: 'Ждать загрузки (по умолчанию load).' }
+        wait: { type: 'string', enum: ['load', 'none'], description: 'Ждать загрузки (по умолчанию load).' },
+        window: { type: 'boolean', description: 'Открыть в отдельном параллельном окне рядом с текущим — видно и чат, и рабочую вкладку одновременно.' },
+        width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию ~половина текущего).' },
+        height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }
     }
   },

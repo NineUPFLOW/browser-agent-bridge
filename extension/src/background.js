@@ -679,7 +679,7 @@ function requestApproval(name, args, tab) {
     if (panelPorts.size === 0) {
       Promise.resolve(chrome.notifications.create('oh-approval-' + id, {
         type: 'basic',
-        iconUrl: 'icons/icon128.png',
+        iconUrl: chrome.runtime.getURL('icons/icon128.png'),
         title: 'Агент просит разрешение',
         message: summarize(name, args).slice(0, 180)
       })).catch(() => {});
@@ -791,7 +791,25 @@ async function withTabLock(tabId, fn) {
 
 /* ------------------------------------------------- GIF session recording */
 
-const gifRec = { active: false, frames: [], last: 0, startedAt: 0 };
+const gifRec = { active: false, frames: [], last: 0, startedAt: 0, windowId: null };
+
+// MV3 service workers sleep and restart between actions. Keep the recording in
+// session storage so a nap does not lose the frames.
+async function persistGifRec() {
+  try {
+    if (chrome.storage.session) await chrome.storage.session.set({ gifRec: { ...gifRec } });
+  } catch { /* quota or absent */ }
+}
+
+async function restoreGifRec() {
+  try {
+    if (!chrome.storage.session) return;
+    const { gifRec: saved } = await chrome.storage.session.get('gifRec');
+    if (saved && saved.active) Object.assign(gifRec, saved);
+  } catch { /* ignore */ }
+}
+
+const gifRecReady = restoreGifRec();
 
 async function ensureOffscreen() {
   if (!chrome.offscreen) throw new ToolError('NO_OFFSCREEN', 'Offscreen API недоступен в этом окружении.');
@@ -811,16 +829,24 @@ function playSound(name) {
     .catch(() => {});
 }
 
-async function captureGifFrame(force) {
+async function captureGifFrame(force, windowId) {
   if (!gifRec.active && !force) return;
   const now = Date.now();
   if (!force && now - gifRec.last < 400) return;   // not faster than 2.5 fps
   gifRec.last = now;
   if (gifRec.frames.length >= 120) return;         // ~84s of recap at 700ms/frame
+  if (windowId != null) gifRec.windowId = windowId; // pin to the window the agent works in
   try {
-    const win = chrome.windows.getLastFocused ? await chrome.windows.getLastFocused({}) : null;
-    const url = await chrome.tabs.captureVisibleTab(win ? win.id : undefined, { format: 'jpeg', quality: 55 });
-    if (url) gifRec.frames.push(url);
+    let winId = gifRec.windowId;
+    if (winId == null && chrome.windows.getLastFocused) {
+      const win = await chrome.windows.getLastFocused({});
+      winId = win ? win.id : undefined;
+    }
+    const url = await chrome.tabs.captureVisibleTab(winId ?? undefined, { format: 'jpeg', quality: 55 });
+    if (url) {
+      gifRec.frames.push(url);
+      await persistGifRec();
+    }
   } catch { /* chrome:// and friends cannot be captured */ }
 }
 
@@ -857,7 +883,7 @@ async function runTool(name, args, requestId = '') {
     const result = READONLY.has(name)
       ? await handler(args)
       : await withTabLock(tab ? tab.id : null, () => handler(args));
-    if (gifRec.active) captureGifFrame();
+    if (gifRec.active) captureGifFrame(false, tab ? tab.windowId : undefined);
     logActivity({
       name,
       ok: true,
@@ -1254,6 +1280,38 @@ const HANDLERS = {
 
   async tab_open(args) {
     const url = args.url ? normalizeUrl(args.url) : 'chrome://newtab/';
+    if (args.window) {
+      if (!chrome.windows || !chrome.windows.create) {
+        throw new ToolError('NO_WINDOW_API', 'chrome.windows недоступен — параллельное окно создать нельзя.');
+      }
+      let bounds = { width: 960, height: 1000 };
+      try {
+        const cur = await chrome.windows.getCurrent();
+        const half = Math.max(420, Math.round(cur.width * 0.52));
+        bounds = cur.width >= 1100
+          ? { left: cur.left + cur.width - half, top: cur.top, width: half, height: cur.height }
+          : { left: cur.left + cur.width + 8, top: cur.top, width: half, height: cur.height };
+      } catch { /* keep defaults */ }
+      const win = await chrome.windows.create({
+        url,
+        type: 'normal',
+        focused: args.active !== false,
+        ...bounds,
+        width: Math.round(Number(args.width || bounds.width)),
+        height: Math.round(Number(args.height || bounds.height))
+      });
+      const created = win && win.tabs && win.tabs[0];
+      if (args.wait !== 'none' && args.url && created) await waitForComplete(created.id, args.timeoutMs ?? 30000);
+      const fresh = created ? await chrome.tabs.get(created.id).catch(() => created) : null;
+      return {
+        tabId: fresh ? fresh.id : (created ? created.id : null),
+        windowId: win.id,
+        url: fresh ? fresh.url : url,
+        title: fresh ? fresh.title : '',
+        window: true,
+        bounds: { left: win.left, top: win.top, width: win.width, height: win.height }
+      };
+    }
     const tab = await chrome.tabs.create({ url, active: args.active !== false });
     if (args.wait !== 'none' && args.url) await waitForComplete(tab.id, args.timeoutMs ?? 30000);
     const fresh = await chrome.tabs.get(tab.id).catch(() => tab);
@@ -1342,19 +1400,24 @@ const HANDLERS = {
   },
 
   async record(args) {
+    await gifRecReady;
     const action = String(args.action || '').toLowerCase();
     if (action === 'start') {
       gifRec.frames = [];
       gifRec.last = 0;
       gifRec.startedAt = Date.now();
+      gifRec.windowId = null;
       gifRec.active = true;
       await captureGifFrame(true);
+      await persistGifRec();
       return { ok: true, recording: true, frames: gifRec.frames.length };
     }
     if (action === 'stop') {
       gifRec.active = false;
       const frames = gifRec.frames.slice();
       gifRec.frames = [];
+      gifRec.windowId = null;
+      await persistGifRec();
       if (frames.length < 2) {
         throw new ToolError('NO_FRAMES', 'Для GIF нужно минимум два кадра — записывайте дольше или выполняйте больше действий.');
       }
@@ -1685,7 +1748,7 @@ const HANDLERS = {
   async notify(args) {
     await chrome.notifications.create('', {
       type: 'basic',
-      iconUrl: 'icons/icon128.png',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
       title: String(args.title || 'Агент'),
       message: String(args.message || '')
     });
@@ -1731,7 +1794,7 @@ const HANDLERS = {
   },
 
   async tabs_create(args) {
-    return HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs });
+    return HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs, window: args.window, width: args.width, height: args.height });
   },
 
   async tabs_close(args) {

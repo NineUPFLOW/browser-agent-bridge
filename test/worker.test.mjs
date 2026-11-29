@@ -65,6 +65,7 @@ function createChromeMock(overrides = {}) {
   const calls = [];
   const listeners = { connect: [], message: [], alarm: [], external: [], removed: [] };
   const store = { settings: overrides.settings || {} };
+  const session = overrides.session || {};
 
   const chrome = {
     runtime: {
@@ -84,6 +85,14 @@ function createChromeMock(overrides = {}) {
           return Object.fromEntries(Object.keys(keys).map((k) => [k, store[k] ?? keys[k]]));
         },
         set: async (value) => { Object.assign(store, value); calls.push({ api: 'storage.set', value }); }
+      },
+      session: {
+        get: async (keys) => {
+          if (keys == null) return { ...session };
+          if (typeof keys === 'string') return { [keys]: session[keys] };
+          return Object.fromEntries((Array.isArray(keys) ? keys : Object.keys(keys)).map((k) => [k, session[k]]));
+        },
+        set: async (value) => { Object.assign(session, value); calls.push({ api: 'storage.session.set', value }); }
       }
     },
     action: {
@@ -106,8 +115,18 @@ function createChromeMock(overrides = {}) {
       contains: async () => !!overrides.debugger,
       request: async (perms) => { calls.push({ api: 'permissions.request', perms }); return true; }
     },
-    windows: { update: async () => ({}) },
-    notifications: { create: async () => 'n1' },
+    windows: {
+      update: async () => ({}),
+      getCurrent: async () => ({ id: 1, left: 0, top: 0, width: 1920, height: 1080 }),
+      getLastFocused: async () => ({ id: 1, left: 0, top: 0, width: 1920, height: 1080 }),
+      create: async (opts) => {
+        calls.push({ api: 'windows.create', opts });
+        return { id: 77, tabs: [{ id: 555, url: opts.url, title: '' }], left: opts.left ?? 0, top: opts.top ?? 0, width: opts.width, height: opts.height };
+      }
+    },
+    notifications: {
+      create: async (id, opts) => { calls.push({ api: 'notifications.create', id, opts }); return 'n1'; }
+    },
     downloads: { search: async () => [] },
     tabGroups: {
       query: async () => [{ id: 3, title: 'Покупки' }],
@@ -974,4 +993,44 @@ test('record asks the user even in auto mode — screen capture is sensitive', a
   const result = await pending;
   assert.equal(result.ok, false);
   assert.equal(result.error.code, 'DENIED');
+});
+
+test('tab_open with window:true creates a parallel window beside the current one', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const result = await bridgeCall(worker.ws, 'tab_open', { url: 'https://example.com/', window: true, wait: 'none' }, 'win-1');
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.window, true);
+  assert.equal(result.result.windowId, 77);
+  assert.equal(result.result.tabId, 555);
+
+  const created = worker.calls.find((c) => c.api === 'windows.create');
+  assert.ok(created, 'windows.create must be called');
+  assert.ok(created.opts.width < 1920, 'the parallel window must be narrower than the screen');
+  assert.ok(created.opts.left > 0, 'the parallel window must sit beside the current one');
+});
+
+test('record survives a service worker restart', async () => {
+  const settings = { mode: 'auto', policy: { record: 'allow' } };
+  const session = {};
+  const a = await bootedWorker({ settings, session });
+  const started = await bridgeCall(a.ws, 'record', { action: 'start' }, 'rec-a1');
+  assert.equal(started.ok, true);
+  assert.ok(started.result.frames >= 1);
+
+  const b = await bootedWorker({ settings, session }); // same session storage — the worker "restarted"
+  const status = await bridgeCall(b.ws, 'record', { action: 'status' }, 'rec-b1');
+  assert.equal(status.ok, true);
+  assert.equal(status.result.recording, true, 'the recording must survive the restart');
+  assert.ok(status.result.frames >= 1, 'frames must come back from session storage');
+});
+
+test('notify draws its icon from the extension root, not the worker folder', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto', policy: { notify: 'allow' } } });
+  const result = await bridgeCall(worker.ws, 'notify', { message: 'Проверка' }, 'ntf-1');
+
+  assert.equal(result.ok, true);
+  const created = worker.calls.find((c) => c.api === 'notifications.create');
+  assert.ok(created, 'the notification must be created');
+  assert.match(created.opts.iconUrl, /^chrome-extension:\/\//, 'icon URL must be absolute');
 });

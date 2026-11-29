@@ -10,6 +10,7 @@
     "mcp": "node bridge/mcp.mjs",
     "cli": "node bin/agent-browser.mjs",
     "agent": "node scripts/install-agent.mjs",
+    "skill:install": "node scripts/install-skill.mjs",
     "icons": "node scripts/make-icons.mjs",
     "typecheck": "node scripts/typecheck.mjs",
     "lint": "node scripts/lint.mjs",

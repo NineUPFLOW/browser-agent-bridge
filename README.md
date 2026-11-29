@@ -24,6 +24,22 @@ agent  →  Local Agent Protocol  →  transport  →  extension  →  Chrome  �
 играет любой открытый ИИ-чат — ChatGPT, Claude, Gemini, OpenHands, Arena и
 другие; расширение исполняет действия, решение принимает ваш агент.
 
+### Для агентов (Claude Code, Codex, Cursor, …)
+
+Вставьте агенту промпт — он подключит ваш настоящий браузер:
+
+```
+Подключи мне доступ к настоящему Chrome через browser-agent: распакуй архив,
+загрузи папку extension в chrome://extensions, клонируй репозиторий
+github.com/NineUPFLOW/browser-agent-bridge, выполни npm ci и npm run bridge,
+затем npm run cli -- doctor — все слои должны быть ok. Дальше работай через
+CLI (npm run cli -- …) или MCP (npm run agent).
+```
+
+Скилл для агентов: `npm run skill:install` кладёт `skills/browser-agent` в
+`~/.claude/skills` и `~/.agents/skills` — агент сам поймёт, когда им
+пользоваться. Готовые инструкции для четырёх путей — [docs/USAGE.md](docs/USAGE.md).
+
 ## Установка
 
 ### Только браузер (для чатов)

@@ -25,7 +25,7 @@ const renderedAnswer = (tool, args) => '<p>Сейчас посмотрю стр�
   + JSON.stringify({ tool, args })
   + '</code></div></pre>';
 
-function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false }) {
+function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false, toolReply = null }) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <main>
       <article data-message-author-role="user">Открой пример</article>
@@ -51,7 +51,10 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
       const reply = (payload) => port.listeners.forEach((fn) => fn(payload));
       if (msg.type === 'get_state') setTimeout(() => reply({ type: 'state', state }), 0);
       if (msg.type === 'run_tool') {
-        setTimeout(() => reply({ type: 'tool_result', requestId: msg.requestId, ok: true, result: { ran: msg.name } }), 0);
+        const payload = toolReply
+          ? (typeof toolReply === 'function' ? toolReply(msg) : toolReply)
+          : { ok: true, result: { ran: msg.name } };
+        setTimeout(() => reply(Object.assign({ type: 'tool_result', requestId: msg.requestId }, payload)), 0);
       }
     }
   };
@@ -435,5 +438,32 @@ test('CHAT_READ reports whether the chat is still writing', async () => {
   window.document.body.appendChild(stop);
   assert.equal((await deliver({ type: 'CHAT_READ' })).generating, true);
 
+  dom.window.close();
+});
+
+/* -------------------------------------------------- anti-loop guards (2.6) */
+
+test('a loop of identical calls gets a nudge on the result', async () => {
+  const block = (args) => '<pre><div class="header"><span>browser-tool</span></div>'
+    + '<div><code class="language-browser-tool">' + JSON.stringify({ tool: 'click', args }) + '</code></div></pre>';
+  const { composer, dom, tick } = mount({
+    answer: '<p>Попробую ещё раз.</p>' + block({ ref: 'ref_9' }) + block({ ref: 'ref_9' }) + block({ ref: 'ref_9' })
+  });
+  await tick(2);
+  assert.match(composer.value, /Напоминание расширения/, 'the model is told it is looping');
+  assert.match(composer.value, /3 раз/, 'the count is named');
+  dom.window.close();
+});
+
+test('five failures in a row stop the batch instead of hammering the page', async () => {
+  const block = '<pre><div class="header"><span>browser-tool</span></div>'
+    + '<div><code class="language-browser-tool">' + JSON.stringify({ tool: 'click', args: { ref: 'ref_2' } }) + '</code></div></pre>';
+  const { composer, dom, tick } = mount({
+    answer: '<p>Пойду по очереди.</p>' + block + block + block + block + block + block,
+    toolReply: { ok: false, error: { code: 'STALE_REF', message: 'ref_2 протух' } }
+  });
+  await tick(2);
+  assert.match(composer.value, /Выполнение остановлено расширением/, 'the batch is cut');
+  assert.match(composer.value, /пропущено/, 'the untouched calls are reported as skipped');
   dom.window.close();
 });

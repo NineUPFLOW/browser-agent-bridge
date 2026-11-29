@@ -228,6 +228,42 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  /* ------------------------------------------------------ anti-loop guards */
+
+  // Adapted from Nanobrowser's guards.ts: the same call with the same outcome
+  // three times in a row is a loop the model is stuck in — nudge it on the
+  // result that caused it. Five failures in a row end the batch instead of
+  // hammering the page. Counters live for the page load; navigation does not
+  // reset them (a reload loop would clear its own history).
+  const guard = { recent: [], errorsInRow: 0 };
+  const REPEAT_WINDOW = 6;
+  const REPEAT_LIMIT = 3;
+  const ERROR_STOP = 5;
+
+  function guardRecord(call, res) {
+    const ok = !!(res && res.ok !== false);
+    let outcome = 'ok';
+    if (!ok) {
+      const e = res && res.error;
+      outcome = String((e && (e.code || e.message)) || e || 'error').slice(0, 48);
+    }
+    const sig = call.tool + ' ' + JSON.stringify(call.args) + ' → ' + outcome;
+    guard.recent = [...guard.recent, sig].slice(-REPEAT_WINDOW);
+    guard.errorsInRow = ok ? 0 : guard.errorsInRow + 1;
+    if (guard.errorsInRow >= ERROR_STOP) {
+      return {
+        stop: 'Выполнение остановлено расширением: ' + ERROR_STOP + ' вызовов подряд с ошибками. Измени подход, перечитай страницу или спроси пользователя.'
+      };
+    }
+    const repeats = guard.recent.filter((r) => r === sig).length;
+    if (repeats >= REPEAT_LIMIT) {
+      return {
+        nudge: 'Напоминание расширения: вызов ' + call.tool + ' с теми же аргументами и тем же результатом уже ' + repeats + ' раз(а) подряд. Попробуй другой способ или спроси пользователя.'
+      };
+    }
+    return {};
+  }
+
   /* ------------------------------------------------- chip camouflage sweep */
 
   // Huge protocol blocks (a 30k-char browser-result) are folded into one-line
@@ -437,24 +473,38 @@
     inputCover('выполняю ' + calls.length + ' команд(ы)…');
 
     const results = [];
+    let guardNote = '';
     for (let i = 0; i < calls.length; i += 1) {
       const call = calls[i];
       stateEl.textContent = `выполняю ${i + 1}/${calls.length}`;
       log(`→ ${call.tool}`, '');
+      let res;
       try {
-        const res = await callTool(call.tool, call.args);
+        res = await callTool(call.tool, call.args);
         const ok = res && res.ok !== false;
         results.push({ tool: call.tool, ok, result: res && res.result, error: res && res.error });
         log(`${ok ? '✓' : '✗'} ${call.tool}${ok ? '' : ': ' + (P.errorText(res && res.error) || 'ошибка')}`, ok ? 'ok' : 'err');
       } catch (err) {
+        res = { ok: false, error: P.errorText(err) };
         results.push({ tool: call.tool, ok: false, error: P.errorText(err) });
         log(`✗ ${call.tool}: ${P.errorText(err)}`, 'err');
+      }
+      const verdict = guardRecord(call, res);
+      if (verdict.nudge) guardNote = verdict.nudge;
+      if (verdict.stop) {
+        guardNote = verdict.stop;
+        log('стоп: ' + verdict.stop, 'err');
+        for (const rest of calls.slice(i + 1)) {
+          results.push({ tool: rest.tool, ok: false, skipped: true, error: 'пропущено: выполнение остановлено после серии ошибок' });
+        }
+        break;
       }
     }
 
     runs += 1;
     // Long chats forget the protocol; restate it every few rounds.
-    const payload = P.formatResult(results, { remind: runs % 6 === 0 });
+    const payload = P.formatResult(results, { remind: runs % 6 === 0 })
+      + (guardNote ? '\n' + guardNote : '');
     inputCover('вставляю результат…');
     const placed = putIntoChat(payload);
     if (placed && $('auto').checked) {

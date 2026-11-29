@@ -52,6 +52,39 @@ test('args are optional and a name is required', () => {
   assert.deepEqual(plain(P.extractToolCalls('```browser-tool\n{"args":{}}\n```')), []);
 });
 
+/* The Gemini bug: the chat rewrites the fence so it carries no language
+ * («Фрагмент кода»), and the extension answered «no browser-tool blocks» —
+ * the model then invented results. A languageless JSON body with a top-level
+ * "tool" key is a call; everything else stays untouched. */
+test('a languageless fence with a tool key is a call', () => {
+  const calls = P.extractToolCalls('```\n{"tool": "tab_open", "args": {"url": "https://www.ozon.ru"}}\n```');
+  assert.deepEqual(plain(calls), [{ tool: 'tab_open', args: { url: 'https://www.ozon.ru' } }]);
+});
+
+test('a languageless fence without a tool key is still not a call', () => {
+  assert.deepEqual(plain(P.extractToolCalls('```\n{"hello":"world"}\n```')), []);
+  assert.deepEqual(plain(P.extractToolCalls('```\n[{"name":"config"}]\n```')), []);
+});
+
+test('another language is never executed even if it mentions a tool', () => {
+  assert.deepEqual(
+    plain(P.extractToolCalls('```javascript\nconst tool = "rm"; console.log({"tool": tool});\n```')),
+    []
+  );
+});
+
+test('Gemini-style rendered block: no language chip, header «Фрагмент кода»', () => {
+  const el = fromDom(`<div data-message-author-role="assistant"><div class="markdown">
+    <p>Открываю.</p>
+    <pre><div><span>Фрагмент кода</span></div><div><code>{"tool": "tab_open", "args": {"url": "https://www.ozon.ru"}}</code></div></pre>
+  </div></div>`);
+
+  assert.deepEqual(plain(P.extractFromElement(el)),
+    [{ tool: 'tab_open', args: { url: 'https://www.ozon.ru' } }]);
+  assert.deepEqual(plain(P.extractToolCalls(P.fencedText(el))),
+    [{ tool: 'tab_open', args: { url: 'https://www.ozon.ru' } }]);
+});
+
 /* The bug that made the panel silently useless on ChatGPT: the answer looked
  * right on screen, the panel said "no browser-tool blocks". A rendered block
  * has no backticks — the fences are markup, not text. */

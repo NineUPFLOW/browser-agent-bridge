@@ -55,9 +55,14 @@
       const lang = (block[1] || '').toLowerCase();
       const inner = block[2].trim();
       if (!inner) continue;
-      // A plain fence is only a tool block when it says so on its first line;
-      // otherwise any ```json snippet in an answer would be executed.
-      const labelled = /^(browser-tools?|json)$/.test(lang) || TOOL_BODY.test(inner);
+      // A plain fence is a tool block when it says so on its first line, or —
+      // when the chat rewrote the fence to have no language at all (Gemini
+      // shows «Фрагмент кода») — when the body is a JSON object/array with a
+      // top-level "tool" key. Language-tagged fences of any other language
+      // and languageless JSON without "tool" are still left alone.
+      const labelled = /^(browser-tools?|json)$/.test(lang)
+        || TOOL_BODY.test(inner)
+        || (!lang && TOOL_KEY.test(inner) && /^[[{]/.test(inner));
       if (!labelled) continue;
       for (const call of fromLabeledBody(inner)) out.push(call);
     }
@@ -112,6 +117,8 @@
 
   const TOOL_LANG = /^(browser-tools?|json)$/;
   const TOOL_BODY = /^\s*browser-tools?\s*[{[]/i;
+  /** Top-level `"tool":` marker — how a call looks once a chat dropped the label. */
+  const TOOL_KEY = /"tool"\s*:/;
 
   /**
    * Text for the parser, with every rendered code block wrapped back into
@@ -154,7 +161,8 @@
     for (const pre of el.querySelectorAll('pre')) {
       const body = codeOf(pre);
       const lang = languageOf(pre, body);
-      if (!TOOL_LANG.test(lang) && !TOOL_BODY.test(body)) continue;
+      const unlabelledTool = !lang && TOOL_KEY.test(body) && /^\s*[[{]/.test(body);
+      if (!TOOL_LANG.test(lang) && !TOOL_BODY.test(body) && !unlabelledTool) continue;
       for (const call of fromLabeledBody(body)) out.push(call);
     }
     return out;

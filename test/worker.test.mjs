@@ -1082,3 +1082,23 @@ test('tab_open with split:true opens the tab in native parallel view', async () 
   const created = worker.calls.find((c) => c.api === 'tabs.create' && c.opts && c.opts.splitWithTabId === TAB.id);
   assert.ok(created, 'chrome.tabs.create must be called with splitWithTabId');
 });
+
+test('tab_open split falls back to a plain tab when the companion is already in a split', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  worker.chrome.tabs.create = async (opts) => {
+    worker.calls.push({ api: 'tabs.create', opts });
+    if (opts && opts.splitWithTabId != null) {
+      throw new Error('Tab ID 111004276 is already in a split view.');
+    }
+    return { ...TAB, id: 8, url: opts.url, splitViewId: -1 };
+  };
+  const result = await bridgeCall(worker.ws, 'tab_open', { url: 'https://example.com/', split: true, wait: 'none' }, 'split-2');
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.split, false, 'reports honestly that there is no split');
+  assert.match(result.result.note, /не получился/);
+  assert.match(result.result.note, /already in a split view/, 'the reason is named');
+  assert.equal(result.result.tabId, 8, 'the tab still opens — the task needs it');
+  const plain = worker.calls.find((c) => c.api === 'tabs.create' && c.opts && c.opts.splitWithTabId == null);
+  assert.ok(plain, 'falls back to a plain create');
+});

@@ -1286,11 +1286,25 @@ const HANDLERS = {
       const supportsSplit = typeof chrome.tabs.createSplit === 'function';
       const [cur] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (supportsSplit && cur) {
-        const created = await chrome.tabs.create({
-          url,
-          active: args.active !== false,
-          splitWithTabId: args.withTabId != null ? Number(args.withTabId) : cur.id
-        });
+        const beside = args.withTabId != null ? Number(args.withTabId) : cur.id;
+        let created;
+        try {
+          created = await chrome.tabs.create({
+            url,
+            active: args.active !== false,
+            splitWithTabId: beside
+          });
+        } catch (err) {
+          // Chrome refuses to split a tab that is already in a split view («Tab
+          // ID … is already in a split view») or an incompatible companion
+          // (pinned, other group). The work still needs a tab: open it plainly
+          // and say why the parallel view did not happen.
+          const opened = await HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs });
+          return Object.assign({}, opened, {
+            split: false,
+            note: 'Параллельный просмотр не получился: ' + ((err && err.message) || String(err)) + '. Вкладка открыта обычной.'
+          });
+        }
         if (args.wait !== 'none' && args.url) await waitForComplete(created.id, args.timeoutMs ?? 30000);
         const fresh = await chrome.tabs.get(created.id).catch(() => created);
         return {
@@ -1299,7 +1313,7 @@ const HANDLERS = {
           title: fresh.title,
           split: true,
           splitViewId: created.splitViewId != null ? created.splitViewId : null,
-          besideTabId: args.withTabId != null ? Number(args.withTabId) : cur.id
+          besideTabId: beside
         };
       }
       const note = 'Параллельный просмотр требует Chrome 155+ (Tabs Split View API) — открыто отдельным окном.';

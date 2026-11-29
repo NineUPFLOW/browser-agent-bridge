@@ -256,3 +256,39 @@ test('extractTree can start from a subtree', () => {
   assert.ok(!inner.text.includes('Снаружи'));
   assert.ok(full.text.includes('Снаружи'));
 });
+
+test('filter:"текст" greps the tree: matches plus their ancestors', () => {
+  const { win } = render(`
+    <section><h2>История</h2><p>Длинный исторический текст про город.</p></section>
+    <section><h2>Население</h2><p>Население — 557 211 чел.</p></section>
+  `);
+  const res = OH.extractTree(win.document, win, {
+    assignRef: (() => { let n = 0; return () => ++n; })(),
+    filter: 'Население'
+  });
+  assert.match(res.text, /Население/);
+  assert.match(res.text, /557 211/, 'the line below a match is context-critical only when it matches too');
+  assert.ok(!res.text.includes('исторический'), 'unrelated branches are pruned');
+});
+
+test('find snippets carry the row context around a label', () => {
+  const { win } = render(`<table><tr><th>Численность, чел.</th><td>557 211</td></tr></table>`);
+  const matches = OH.findMatches(win.document, win, 'Численность', { assignRef: (() => { let n = 0; return () => ++n; })() });
+  assert.ok(matches.length >= 1);
+  assert.match(matches[0].snippet, /557 211/, 'the value next to the label is visible');
+});
+
+test('sectionNodes expands a heading to its whole section', () => {
+  const { win } = render(`
+    <h2>Население</h2><p>Абзац один.</p><h3>Динамика</h3><p>Абзац два.</p>
+    <h2>Экономика</h2><p>Абзац три.</p>
+  `);
+  const doc = win.document;
+  const nodes = OH.sectionNodes(doc.querySelector('h2'));
+  const text = nodes.map((n) => n.textContent).join('|');
+  assert.match(text, /Абзац один/);
+  assert.match(text, /Динамика/);
+  assert.match(text, /Абзац два/);
+  assert.ok(!text.includes('Абзац три'), 'the next heading closes the section');
+  assert.equal(OH.sectionNodes(doc.querySelector('p'))[0], doc.querySelector('p'), 'non-headings read as one subtree');
+});

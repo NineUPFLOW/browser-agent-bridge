@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent — браузер из любого чата",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Управление браузером из любого ИИ-чата. Только расширение: без сервера, токена и установок.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -25,6 +25,15 @@
     ]
   },
   "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "src/agent-cursor.js"
+      ],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://chatgpt.com/*",
@@ -75,6 +84,20 @@
   },
   "side_panel": {
     "default_path": "src/sidepanel.html"
+  },
+  "commands": {
+    "toggle-side-panel": {
+      "description": "Панель Browser Agent",
+      "suggested_key": {
+        "default": "Ctrl+E"
+      }
+    },
+    "stop-agent": {
+      "description": "Остановить агента",
+      "suggested_key": {
+        "default": "Alt+S"
+      }
+    }
   },
   "options_page": "src/options.html",
   "icons": {

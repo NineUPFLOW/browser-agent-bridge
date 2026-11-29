@@ -544,6 +544,12 @@
   function extractTree(doc, win, opts) {
     var o = opts || {};
     var filter = o.filter === 'interactive' ? 'interactive' : 'all';
+    // filter:"текст" — grep mode: keep the lines that contain the text and the
+    // ancestor lines above them. "interactive"/"all"/empty keep the old meaning.
+    var textQuery = '';
+    if (typeof o.filter === 'string' && o.filter !== 'interactive' && o.filter !== 'all') {
+      textQuery = clean(o.filter).toLowerCase();
+    }
     var maxDepth = o.depth == null ? 15 : o.depth;
     var maxChars = o.maxChars == null ? 50000 : o.maxChars;
     var maxNodes = o.maxNodes == null ? 4000 : o.maxNodes;
@@ -665,8 +671,35 @@
       }
     }
 
-    var root = o.root || doc.body || doc.documentElement;
-    if (root) visit(root, 0);
+    var roots = Array.isArray(o.nodes) && o.nodes.length ? o.nodes : null;
+    var root = roots ? null : (o.root || doc.body || doc.documentElement);
+    if (roots) {
+      for (var ri = 0; ri < roots.length; ri++) {
+        if (truncated) break;
+        visit(roots[ri], 0);
+      }
+    } else if (root) visit(root, 0);
+
+    if (textQuery && lines.length) {
+      // Grep pass: keep matching lines plus their ancestors for context. The
+      // indent depth encodes the parent chain, so a stack is enough.
+      var hit = [];
+      var stack = [];
+      for (var li = 0; li < lines.length; li++) {
+        hit.push(lines[li].toLowerCase().indexOf(textQuery) >= 0);
+      }
+      for (var lj = 0; lj < lines.length; lj++) {
+        var ind = lines[lj].length - lines[lj].replace(/^\s+/, '').length;
+        while (stack.length && stack[stack.length - 1].ind >= ind) stack.pop();
+        if (hit[lj]) {
+          for (var si = 0; si < stack.length; si++) hit[stack[si].i] = true;
+        }
+        stack.push({ ind: ind, i: lj });
+      }
+      var kept = [];
+      for (var lk = 0; lk < lines.length; lk++) if (hit[lk]) kept.push(lines[lk]);
+      lines = kept;
+    }
 
     var text = lines.join('\n');
     if (truncated || text.length > maxChars) {
@@ -729,13 +762,49 @@
         ref: ref,
         role: role || el.tagName.toLowerCase(),
         name: clip(hay, 200),
+        snippet: contextSnippet(el, q),
         disabled: info ? info.disabled : false
       });
     }
 
     return found.map(function (f) {
-      return { ref: refLabel(f.ref), id: f.ref, role: f.role, name: f.name, disabled: f.disabled };
+      return { ref: refLabel(f.ref), id: f.ref, role: f.role, name: f.name, snippet: f.snippet, disabled: f.disabled };
     });
+  }
+
+  /** Row/paragraph context around a find() hit: table values travel with their label. */
+  function contextSnippet(el, q) {
+    var ctxEl = el;
+    try {
+      ctxEl = el.closest('tr, li, p, dd, dt, figcaption, h1, h2, h3, h4, h5, h6, button, a, label') || el.parentElement || el;
+    } catch (e) {
+      ctxEl = el.parentElement || el;
+    }
+    var ctx = clean(ctxEl.textContent) || clean(el.textContent);
+    if (ctx.length > 360) {
+      var at = ctx.toLowerCase().indexOf(q);
+      if (at < 0) at = 0;
+      var start = Math.max(0, at - 100);
+      ctx = (start > 0 ? '…' : '') + ctx.slice(start, start + 360) + (start + 360 < ctx.length ? '…' : '');
+    }
+    return ctx;
+  }
+
+  /**
+   * A heading ref means "read this section": the heading plus its sibling run
+   * up to the next heading of the same or higher level. Anything else is [el].
+   */
+  function sectionNodes(el) {
+    if (!el || !el.tagName || !/^H[1-6]$/.test(el.tagName)) return el ? [el] : [];
+    var level = Number(el.tagName.slice(1));
+    var out = [el];
+    var node = el.nextElementSibling;
+    while (node) {
+      if (node.tagName && /^H[1-6]$/.test(node.tagName) && Number(node.tagName.slice(1)) <= level) break;
+      out.push(node);
+      node = node.nextElementSibling;
+    }
+    return out;
   }
 
   function centerPoint(el, win) {
@@ -756,6 +825,8 @@
     extract: extract,
     extractTree: extractTree,
     findMatches: findMatches,
+    contextSnippet: contextSnippet,
+    sectionNodes: sectionNodes,
     centerPoint: centerPoint,
     isVisible: isVisible,
     accessibleName: accessibleName,

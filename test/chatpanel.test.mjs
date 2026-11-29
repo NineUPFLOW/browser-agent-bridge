@@ -240,3 +240,32 @@ test('our own panel text is never mistaken for an answer', () => {
   assert.match(text, /Настоящий ответ/);
   assert.ok(!text.includes('мост на связи'));
 });
+
+test('an error object is reported by message, never as [object Object]', () => {
+  const block = P.formatResult([
+    { tool: 'tab_activate', ok: false, error: { code: 'NO_TAB', message: 'Вкладка 7 не найдена.' } }
+  ]);
+  const line = JSON.parse(block.split('\n')[1]);
+  assert.equal(line.ok, false);
+  assert.equal(line.error, 'Вкладка 7 не найдена.');
+  assert.equal(line.code, 'NO_TAB');
+  assert.ok(!block.includes('[object Object]'));
+});
+
+test('Error instances and plain strings survive the envelope', () => {
+  const block = P.formatResult([
+    { tool: 'click', ok: false, error: new Error('просто ошибка') },
+    { tool: 'find', ok: false, error: 'нет такого элемента' }
+  ]);
+  const lines = block.split('\n').slice(1, -1).map((l) => JSON.parse(l));
+  assert.equal(lines[0].error, 'просто ошибка');
+  assert.equal(lines[1].error, 'нет такого элемента');
+});
+
+test('a screenshot base64 never floods the chat envelope', () => {
+  const shot = { tabId: 1, url: 'https://x', dataUrl: 'data:image/png;base64,' + 'A'.repeat(60000) };
+  const out = P.clampResult(shot, 12000);
+  assert.ok(out.dataUrl.length < 100, 'the blob is replaced by a marker');
+  assert.match(out.dataUrl, /base64 опущён/);
+  assert.equal(out.url, 'https://x', 'metadata survives');
+});

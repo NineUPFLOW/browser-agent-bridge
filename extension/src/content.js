@@ -116,6 +116,11 @@
   }
 
   function showBadge(text) {
+    // The status pill (agent-cursor.js) replaces the old corner badge when the
+    // visual layer is present; the badge DOM below stays as the fallback.
+    if (globalThis.OHCursor) {
+      try { globalThis.OHCursor.pill('working', text || 'ИИ управляет вкладкой'); return; } catch (e) { /* fall through */ }
+    }
     var host = document.getElementById('__oh_badge_host');
     if (!host) {
       host = document.createElement('div');
@@ -148,6 +153,9 @@
   }
 
   function hideBadge() {
+    if (globalThis.OHCursor) {
+      try { globalThis.OHCursor.hidePill(); } catch (e) { /* ignore */ }
+    }
     var host = document.getElementById('__oh_badge_host');
     if (host) host.style.display = 'none';
   }
@@ -319,9 +327,12 @@
 
       if (format === 'tree') {
         var root = null;
+        var nodes = null;
         if (args.ref_id != null && args.ref_id !== '') {
           var target = resolveTarget({ ref: args.ref_id });
           if (target.error) return target.error;
+          // A heading ref reads its whole section; any other ref reads its subtree.
+          nodes = OH.sectionNodes(target.el);
           root = target.el;
         }
         res = OH.extractTree(document, window, {
@@ -329,7 +340,8 @@
           depth: args.depth,
           maxChars: args.maxChars,
           assignRef: assignRef,
-          root: root
+          root: root,
+          nodes: nodes
         });
       } else {
         res = OH.extract(document, window, {
@@ -377,6 +389,13 @@
       await sleep(50);
       if (el.disabled) return fail('DISABLED', 'Элемент отключён (disabled).');
       var before = location.href;
+      var p0 = OH.centerPoint(el, window);
+      if (globalThis.OHCursor && p0.visible) {
+        try {
+          await globalThis.OHCursor.moveTo(p0.x, p0.y, 'Клик');
+          globalThis.OHCursor.press();
+        } catch (e) { /* visual layer only */ }
+      }
       simulateClick(el, args.button);
       await sleep(80);
       return {
@@ -393,6 +412,10 @@
       if (r.error) return r.error;
       var el = r.el;
       ensureInView(el);
+      var pT = OH.centerPoint(el, window);
+      if (globalThis.OHCursor && pT.visible) {
+        try { await globalThis.OHCursor.moveTo(pT.x, pT.y, 'Ввод текста'); } catch (e) { /* visual layer only */ }
+      }
       try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) { /* ignore */ } }
       if (el.disabled || el.readOnly) return fail('DISABLED', 'Поле недоступно для ввода (disabled/readonly).');
 
@@ -423,6 +446,12 @@
         try { target.focus(); } catch (e) { /* ignore */ }
       }
       var key = args.key || 'Enter';
+      if (globalThis.OHCursor) {
+        try {
+          var pK = OH.centerPoint(target, window);
+          if (pK.visible) await globalThis.OHCursor.moveTo(pK.x, pK.y, 'Клавиша ' + key);
+        } catch (e) { /* visual layer only */ }
+      }
       var opts = { key: key, code: args.code || key, bubbles: true, cancelable: true };
       target.dispatchEvent(new KeyboardEvent('keydown', opts));
       target.dispatchEvent(new KeyboardEvent('keypress', opts));
@@ -500,6 +529,9 @@
       ensureInView(r.el);
       await sleep(40);
       var p = OH.centerPoint(r.el, window);
+      if (globalThis.OHCursor && p.visible) {
+        try { await globalThis.OHCursor.moveTo(p.x, p.y, 'Наведение'); } catch (e) { /* visual layer only */ }
+      }
       var opts = { bubbles: true, cancelable: true, view: window, clientX: p.x, clientY: p.y };
       r.el.dispatchEvent(new PointerEvent('pointerover', opts));
       r.el.dispatchEvent(new MouseEvent('mouseover', opts));
@@ -691,6 +723,28 @@
         fireInput(el);
       }
       return { ok: true, tag: el.tagName.toLowerCase(), value: el.isContentEditable ? el.textContent : el.value };
+    },
+
+    OH_CURSOR: async function (args) {
+      if (globalThis.OHCursor) {
+        await globalThis.OHCursor.moveTo(Number(args.x), Number(args.y), args.label);
+      }
+      return { ok: true };
+    },
+
+    OH_CURSOR_PRESS: async function () {
+      if (globalThis.OHCursor) globalThis.OHCursor.press();
+      return { ok: true };
+    },
+
+    OH_PILL: async function (args) {
+      if (globalThis.OHCursor) globalThis.OHCursor.pill(args.state, args.text);
+      return { ok: true };
+    },
+
+    OH_PILL_HIDE: async function () {
+      if (globalThis.OHCursor) globalThis.OHCursor.hidePill();
+      return { ok: true };
     },
 
     OH_BADGE: async function (args) {

@@ -349,13 +349,40 @@
 
   /** Shorten a result to `max` chars of JSON while keeping it valid JSON. */
   function clampResult(result, max) {
-    const json = JSON.stringify(result === undefined ? null : result);
-    if (json.length <= max) return result;
-    const text = typeof result === 'string' ? result
-      : (result && typeof result.text === 'string' ? result.text : json);
+    let value = result === undefined ? null : result;
+    // A screenshot is a base64 blob: it never fits the chat envelope. Ship the
+    // metadata and the size instead of 500k of alphabet soup.
+    if (value && typeof value === 'object' && typeof value.dataUrl === 'string' && value.dataUrl.length > 500) {
+      value = Object.assign({}, value, {
+        dataUrl: '[base64 опущён: ' + value.dataUrl.length + ' символов]',
+        hint: 'Изображение не влезает в конверт чата; сохраните его через мост или панель расширения.'
+      });
+    }
+    const json = JSON.stringify(value);
+    if (json.length <= max) return value;
+    const text = typeof value === 'string' ? value
+      : (value && typeof value.text === 'string' ? value.text : json);
     const shown = text.slice(0, max);
     return { truncated: true, shown: shown.length, total: text.length, text: shown,
       hint: 'обрезано: сузь запрос (read_page filter/ref_id, find, get_page_text)' };
+  }
+
+  /** Errors arrive as strings, Errors, or {code, message} objects — never as "[object Object]". */
+  function errorText(err) {
+    if (err == null) return 'ошибка';
+    if (typeof err === 'string') return err;
+    const msg = (typeof err.message === 'string' && err.message) || '';
+    if (msg) return msg;
+    if (typeof err.code === 'string' && err.code) return err.code;
+    try {
+      const j = JSON.stringify(err);
+      if (j && j !== '{}' && j !== 'null') return j;
+    } catch { /* not serializable */ }
+    return String(err);
+  }
+
+  function errorCode(err) {
+    return err && typeof err === 'object' && typeof err.code === 'string' ? err.code : null;
   }
 
   function formatResult(results, opts) {
@@ -367,8 +394,11 @@
         tool: item.tool,
         ok: item.ok !== false
       };
-      if (item.error) payload.error = String(item.error).slice(0, 400);
-      else payload.result = clampResult(item.result, each);
+      if (item.error) {
+        payload.error = errorText(item.error).slice(0, 400);
+        const code = errorCode(item.error);
+        if (code) payload.code = code;
+      } else payload.result = clampResult(item.result, each);
       lines.push(JSON.stringify(payload));
     }
     lines.push('```');
@@ -416,6 +446,8 @@
     fencedText,
     protocolPrompt,
     formatResult,
+    clampResult,
+    errorText,
     fingerprint
   };
 

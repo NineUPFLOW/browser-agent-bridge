@@ -336,10 +336,10 @@
         const res = await callTool(call.tool, call.args);
         const ok = res && res.ok !== false;
         results.push({ tool: call.tool, ok, result: res && res.result, error: res && res.error });
-        log(`${ok ? '✓' : '✗'} ${call.tool}${ok ? '' : ': ' + (res && res.error || 'ошибка')}`, ok ? 'ok' : 'err');
+        log(`${ok ? '✓' : '✗'} ${call.tool}${ok ? '' : ': ' + (P.errorText(res && res.error) || 'ошибка')}`, ok ? 'ok' : 'err');
       } catch (err) {
-        results.push({ tool: call.tool, ok: false, error: err.message });
-        log(`✗ ${call.tool}: ${err.message}`, 'err');
+        results.push({ tool: call.tool, ok: false, error: P.errorText(err) });
+        log(`✗ ${call.tool}: ${P.errorText(err)}`, 'err');
       }
     }
 

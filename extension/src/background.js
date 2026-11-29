@@ -33,6 +33,26 @@ class ToolError extends Error {
   }
 }
 
+/** Pre-flight refusals: the page is never touched, so no feedback pill either. */
+const QUIET_ERRORS = new Set([
+  'PAUSED', 'BLOCKED_HOST', 'POLICY_DENIED', 'CANCELLED', 'DENIED',
+  'APPROVAL_TIMEOUT', 'RESTRICTED_PAGE', 'EVAL_DISABLED'
+]);
+
+/** Errors arrive as strings, Errors, or {code, message} objects — never "[object Object]". */
+function errorText(err) {
+  if (err == null) return 'ошибка';
+  if (typeof err === 'string') return err;
+  const msg = (typeof err.message === 'string' && err.message) || '';
+  if (msg) return msg;
+  if (typeof err.code === 'string' && err.code) return err.code;
+  try {
+    const j = JSON.stringify(err);
+    if (j && j !== '{}' && j !== 'null') return j;
+  } catch { /* not serializable */ }
+  return String(err);
+}
+
 const state = {
   settings: { ...DEFAULTS },
   ws: null,
@@ -314,7 +334,7 @@ function reply(id, ok, result, err) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
   const payload = { id, type: 'result', ok };
   if (ok) payload.result = result;
-  else payload.error = { code: (err && err.code) || 'TOOL_FAILED', message: String((err && err.message) || err) };
+  else payload.error = { code: (err && err.code) || 'TOOL_FAILED', message: errorText(err) };
   try { state.ws.send(JSON.stringify(payload)); } catch { /* socket died */ }
 }
 
@@ -450,7 +470,7 @@ async function ensureCdp(tabId) {
   try {
     await chrome.debugger.attach(target, '1.3');
   } catch (err) {
-    const msg = String(err && err.message);
+    const msg = errorText(err);
     if (!msg.includes('Another debugger')) {
       throw new ToolError('DEBUGGER_ERROR', 'Не удалось подключить отладчик: ' + msg);
     }
@@ -813,9 +833,12 @@ async function runTool(name, args, requestId = '') {
       ok: false,
       ms: Date.now() - started,
       args: preview(args, 240),
-      error: String((err && err.message) || err),
+      error: errorText(err),
       code: (err && err.code) || 'TOOL_FAILED'
     });
+    if (tab && !QUIET_ERRORS.has(err && err.code)) {
+      sendToTab(tab.id, 'OH_PILL', { state: 'error', text: errorText(err) }).catch(() => {});
+    }
     throw err;
   } finally {
     state.activeTools--;
@@ -915,7 +938,7 @@ async function chatRead(tabId) {
     const alive = await chrome.tabs.get(tabId).catch(() => null);
     if (!alive) throw new ToolError('BRAIN_GONE', 'Вкладка чата закрыта.');
     throw new ToolError('BRAIN_UNAVAILABLE',
-      'Вкладка чата не отвечает (' + String(err && err.message || err) + '). Обновите её (F5).');
+      'Вкладка чата не отвечает (' + errorText(err) + '). Обновите её (F5).');
   }
 }
 
@@ -926,7 +949,7 @@ async function chatDeliver(tabId, msg) {
     try {
       res = await chrome.tabs.sendMessage(tabId, msg);
     } catch (err) {
-      last = { code: 'BRAIN_UNAVAILABLE', message: String(err && err.message || err) };
+      last = { code: 'BRAIN_UNAVAILABLE', message: errorText(err) };
       await sleep(400);
       continue;
     }
@@ -1046,7 +1069,7 @@ async function runPanelTaskLoop(task) {
         results.push({ tool: call.tool, ok: true, result });
         taskEvent({ kind: 'tool_end', id: callId, name: call.tool, ok: true, ms: Date.now() - startedAt }, task);
       } catch (err) {
-        const message = String((err && err.message) || err);
+        const message = errorText(err);
         results.push({ tool: call.tool, ok: false, error: message });
         taskEvent({ kind: 'tool_end', id: callId, name: call.tool, ok: false, ms: Date.now() - startedAt, error: message }, task);
       }
@@ -1118,11 +1141,11 @@ async function startPanelTask(msg) {
     (err) => {
       if (task.status === 'running') {
         task.status = task.stopped ? 'stopped' : 'error';
-        task.error = String((err && err.message) || err);
+        task.error = errorText(err);
       } else if (task.status !== 'stopped') {
-        task.error = String((err && err.message) || err);
+        task.error = errorText(err);
       }
-      taskEvent({ kind: 'error', text: task.error || String((err && err.message) || err) }, task);
+      taskEvent({ kind: 'error', text: task.error || errorText(err) }, task);
     }
   ).finally(() => {
     chrome.tabs.sendMessage(task.brainTabId, { type: 'CHAT_TAKEOVER', on: false }).catch(() => {});
@@ -1300,7 +1323,7 @@ const HANDLERS = {
       refs: res.refs,
       refCount: res.refCount,
       refsTruncated: res.refsTruncated,
-      hint: 'Действуйте по номеру из квадратных скобок: click {ref: "ref_12"}, form_input {ref: "ref_12", value: "..."}. Номера живут до перезагрузки документа.'
+      hint: 'Действуйте по номеру из квадратных скобок: click {ref: "ref_12"}, form_input {ref: "ref_12", value: "..."}. Номера живут до перезагрузки документа. Все инструменты принимают tabId — работайте с конкретной вкладкой, а не с активной. read_page: filter:"текст" — только строки с текстом, ref_id:"ref_12" — поддерево элемента (для заголовков — весь раздел).'
     };
   },
 
@@ -1373,9 +1396,12 @@ const HANDLERS = {
         const p = await sendToTab(tab.id, 'OH_POINT', { ref: args.ref, selector: args.selector });
         const pt = p.point;
         const button = args.button === 'right' ? 'right' : 'left';
+        // Fly the phantom cursor to the target first; the ring marks the press.
+        await sendToTab(tab.id, 'OH_CURSOR', { x: pt.x, y: pt.y, label: 'Клик' }).catch(() => {});
         await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y, button: 'none' });
         await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button, clickCount: 1 });
         await cdpSend(tab.id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button, clickCount: 1 });
+        sendToTab(tab.id, 'OH_CURSOR_PRESS', {}).catch(() => {});
         await sleep(120);
         const after = await chrome.tabs.get(tab.id).catch(() => tab);
         return { ok: true, via: 'cdp', ref: args.ref ?? null, point: pt, url: after.url, navigated: after.url !== tab.url };
@@ -1534,7 +1560,7 @@ const HANDLERS = {
           catch { safe = String(value); }
           return { ok: true, value: safe };
         } catch (err) {
-          return { ok: false, error: String(err) };
+          return { ok: false, error: errorText(err) };
         }
       },
       args: [code]
@@ -1825,7 +1851,7 @@ const HANDLERS = {
           tool: name,
           ok: false,
           ms: Date.now() - started,
-          error: { code: (err && err.code) || 'TOOL_FAILED', message: String((err && err.message) || err) }
+          error: { code: (err && err.code) || 'TOOL_FAILED', message: errorText(err) }
         });
         if (!args.continueOnError) break;
       }
@@ -1986,7 +2012,7 @@ chrome.runtime.onConnect.addListener((port) => {
         type: 'tool_result',
         requestId: msg.requestId,
         ok: false,
-        error: { code: (err && err.code) || 'TOOL_FAILED', message: String((err && err.message) || err) }
+        error: { code: (err && err.code) || 'TOOL_FAILED', message: errorText(err) }
       });
     }
   });
@@ -2011,7 +2037,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       try {
         granted = await chrome.permissions.request({ permissions: ['debugger'] });
       } catch (err) {
-        state.lastError = 'PERMISSION: ' + String((err && err.message) || err);
+        state.lastError = 'PERMISSION: ' + errorText(err);
       }
       if (granted) {
         await hasCdp();
@@ -2040,7 +2066,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'task_tabs') {
       listBrainTabs()
         .then((res) => sendResponse({ ok: true, ...res }))
-        .catch((err) => sendResponse({ ok: false, error: String(err && err.message || err) }));
+        .catch((err) => sendResponse({ ok: false, error: errorText(err), code: (err && err.code) || 'TOOL_FAILED' }));
       return true;
     }
     if (msg.type === 'task_start') {
@@ -2048,7 +2074,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then((task) => sendResponse({ ok: true, task }))
         .catch((err) => sendResponse({
           ok: false,
-          error: { code: (err && err.code) || 'TASK_FAILED', message: String((err && err.message) || err) }
+          error: { code: (err && err.code) || 'TASK_FAILED', message: errorText(err) }
         }));
       return true;
     }
@@ -2159,6 +2185,23 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+// Keyboard shortcuts in the spirit of Claude in Chrome: panel toggle and stop.
+// Guarded: the commands API is absent in test harnesses and older contexts.
+if (chrome.commands && chrome.commands.onCommand) chrome.commands.onCommand.addListener((command) => {
+  if (command === 'toggle-side-panel') {
+    chrome.windows.getLastFocused({}).then((w) => chrome.sidePanel.open({ windowId: w.id })).catch(() => {});
+  } else if (command === 'stop-agent') {
+    state.settings.paused = true;
+    saveSettings().catch(() => {});
+    for (const [, p] of state.pending) { clearTimeout(p.timer); p.reject(new ToolError('PAUSED', 'Остановлено пользователем')); }
+    state.pending.clear();
+    pushState();
+    if (state.lastTabId != null) {
+      chrome.tabs.sendMessage(state.lastTabId, { type: 'OH_PILL', args: { state: 'stopped', text: 'Остановлено' } }).catch(() => {});
+    }
+  }
+});
 
 (async function boot() {
   const stored = await chrome.storage.local.get('settings');

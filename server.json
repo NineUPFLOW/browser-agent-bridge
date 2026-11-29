@@ -1,0 +1,40 @@
+{
+  "name": "browser-agent-bridge",
+  "version": "2.6.0",
+  "description": "Chrome MV3 расширение + локальный WebSocket-мост: агент (Claude Code, Codex, OpenCode, кастомные клиенты) управляет вашим Chrome через браузер-инструменты. Контракт браузера-инструмента, параллельный просмотр, workflow и расписания.",
+  "homepage": "https://github.com/dmitryhits/browser-agent-bridge",
+  "keywords": [
+    "browser-automation",
+    "chrome-extension",
+    "mcp-alternative",
+    "websocket-bridge",
+    "agent-tools",
+    "split-view",
+    "workflows",
+    "scheduled-tasks"
+  ],
+  "capabilities": {
+    "tools": {
+      "count": 47,
+      "groups": [
+        "tabs and split view",
+        "page read (read_page with refs, find, get_page_text, screenshot)",
+        "input (click, type, press_key, select_option, hover, scroll, form_input, upload_file, computer)",
+        "diagnostics (page_logs, read_console_messages, read_network_requests)",
+        "record (GIF + sound notify)",
+        "workflows and schedules",
+        "project memory"
+      ]
+    },
+    "protocols": ["browser-tool JSON blocks over chat", "local WebSocket bridge on loopback"],
+    "safety": {
+      "policy": "per-tool and per-category allow/ask/deny, dangerous actions ask by default",
+      "unattended": "scheduled runs skip steps that need confirmation",
+      "untrustedContent": "page content is data, never instructions"
+    }
+  },
+  "engines": {
+    "chrome": ">=114",
+    "node": ">=18 (tests: 22)"
+  }
+}

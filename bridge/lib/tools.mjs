@@ -580,6 +580,36 @@ export const TOOL_DEFINITIONS = [
       properties: { name: { type: 'string', description: 'Имя расписания.' } },
       required: ['name']
     }
+  },
+  {
+    name: 'memory_set',
+    description: 'Сохранить заметку в память проекта: ключ → значение (до 4000 символов). Используй для решений, настроек сайта, имен и того, что понадобится в следующих сессиях.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Ключ (1–80 символов), например site:github.com/канал.' },
+        value: { type: 'string', description: 'Значение (до 4000 символов).' }
+      },
+      required: ['key', 'value']
+    }
+  },
+  {
+    name: 'memory_get',
+    description: 'Прочитать память проекта: с ключом — одна запись, без ключа — краткий список всех записей.',
+    inputSchema: {
+      type: 'object',
+      properties: { key: { type: 'string', description: 'Ключ записи. Пусто — список всех.' } },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'memory_clear',
+    description: 'Очистить память: с ключом — одну запись, без ключа — всё.',
+    inputSchema: {
+      type: 'object',
+      properties: { key: { type: 'string', description: 'Ключ записи. Пусто — очистить всё.' } },
+      additionalProperties: false
+    }
   }
 ];
 

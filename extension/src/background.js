@@ -22,7 +22,7 @@ const READONLY = new Set([
   'read_page', 'get_page_text', 'find', 'screenshot', 'zoom', 'resize_window',
   'page_logs', 'read_console_messages', 'read_network_requests',
   'downloads', 'wait_for', 'tab_activate', 'tab_open',
-  'workflow_list', 'schedule_list'
+  'workflow_list', 'schedule_list', 'memory_get'
 ]);
 
 const RESTRICTED_URL = /^(chrome|edge|brave|opera|vivaldi|about|devtools|view-source|chrome-extension|moz-extension|chrome-search|chrome-untrusted):/i;
@@ -2390,6 +2390,53 @@ const HANDLERS = {
     await schedSave(map);
     try { await chrome.alarms.clear(SCHED_PREFIX + name); } catch { /* older chrome */ }
     return { ok: true, name, removed: true };
+  },
+
+  /* --------------------------------------------------------- project memory */
+
+  async memory_set(args) {
+    const key = String(args.key || '').trim();
+    if (!key || key.length > 80) throw new ToolError('BAD_KEY', 'Ключ памяти: 1–80 символов.');
+    const value = args.value == null ? '' : String(args.value);
+    if (value.length > 4000) throw new ToolError('BAD_VALUE', 'Значение слишком длинное: до 4000 символов.');
+    const got = await chrome.storage.local.get('ba_memory');
+    const map = (got && got.ba_memory) || {};
+    map[key] = { value, updatedAt: Date.now() };
+    await chrome.storage.local.set({ ba_memory: map });
+    return { ok: true, key, saved: true };
+  },
+
+  async memory_get(args) {
+    const got = await chrome.storage.local.get('ba_memory');
+    const map = (got && got.ba_memory) || {};
+    const key = args.key ? String(args.key).trim() : '';
+    if (key) {
+      const rec = map[key];
+      if (!rec) throw new ToolError('NOT_FOUND', 'Запись «' + key + '» не найдена. См. memory_get без ключа.');
+      return { ok: true, key, value: rec.value, updatedAt: rec.updatedAt };
+    }
+    return {
+      ok: true,
+      entries: Object.entries(map).map(([k, rec]) => ({
+        key: k,
+        value: rec.value.length > 200 ? rec.value.slice(0, 200) + '…' : rec.value,
+        updatedAt: rec.updatedAt
+      }))
+    };
+  },
+
+  async memory_clear(args) {
+    const got = await chrome.storage.local.get('ba_memory');
+    const map = (got && got.ba_memory) || {};
+    const key = args.key ? String(args.key).trim() : '';
+    if (key) {
+      if (!map[key]) throw new ToolError('NOT_FOUND', 'Запись «' + key + '» не найдена.');
+      delete map[key];
+      await chrome.storage.local.set({ ba_memory: map });
+      return { ok: true, key, cleared: 1 };
+    }
+    await chrome.storage.local.set({ ba_memory: {} });
+    return { ok: true, cleared: Object.keys(map).length };
   },
 };
 

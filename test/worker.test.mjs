@@ -1207,3 +1207,33 @@ test('a scheduled run executes allowed steps, skips the rest and notifies', asyn
   const listed = await bridgeCall(worker.ws, 'schedule_list', {}, 'sc-run2');
   assert.ok(listed.result.schedules[0].lastRun > 0, 'the run is recorded');
 });
+
+/* --------------------------------------------- project memory (2.6) */
+
+test('project memory stores, lists, reads and clears notes', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+
+  const set = await bridgeCall(worker.ws, 'memory_set', { key: 'site:github.com/канал', value: 'форум поддержки — раздел Discussions' }, 'mem-1');
+  assert.equal(set.ok, true);
+
+  const got = await bridgeCall(worker.ws, 'memory_get', { key: 'site:github.com/канал' }, 'mem-2');
+  assert.equal(got.result.value, 'форум поддержки — раздел Discussions');
+
+  const all = await bridgeCall(worker.ws, 'memory_get', {}, 'mem-3');
+  assert.equal(all.result.entries.length, 1);
+  assert.equal(all.result.entries[0].key, 'site:github.com/канал');
+
+  const missing = await bridgeCall(worker.ws, 'memory_get', { key: 'нету' }, 'mem-4');
+  assert.equal(missing.ok, false);
+
+  const cleared = await bridgeCall(worker.ws, 'memory_clear', { key: 'site:github.com/канал' }, 'mem-5');
+  assert.equal(cleared.ok, true);
+  const empty = await bridgeCall(worker.ws, 'memory_get', {}, 'mem-6');
+  assert.equal(empty.result.entries.length, 0);
+});
+
+test('memory rejects oversized values', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const bad = await bridgeCall(worker.ws, 'memory_set', { key: 'big', value: 'x'.repeat(4001) }, 'mem-b1');
+  assert.equal(bad.ok, false);
+});

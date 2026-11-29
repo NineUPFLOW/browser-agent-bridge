@@ -494,6 +494,92 @@ export const TOOL_DEFINITIONS = [
       },
       required: ['message']
     }
+  },
+  {
+    name: 'workflow_save',
+    description: 'Сохранить именованный workflow: список шагов {tool, args}, которые можно запустить одной командой (workflow_run) или по расписанию (schedule_add). Шаги не могут быть workflow_run/schedule_* (без рекурсии).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Имя workflow (1–64 символа).' },
+        steps: {
+          type: 'array',
+          description: 'Шаги в порядке выполнения.',
+          items: {
+            type: 'object',
+            properties: {
+              tool: { type: 'string', description: 'Имя инструмента.' },
+              args: { type: 'object', description: 'Аргументы инструмента.' }
+            },
+            required: ['tool']
+          }
+        }
+      },
+      required: ['name', 'steps']
+    }
+  },
+  {
+    name: 'workflow_run',
+    description: 'Выполнить сохранённый workflow по имени. Каждый шаг проходит обычную проверку политики; ошибки шагов не прерывают остальные и попадают в отчёт.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Имя workflow.' } },
+      required: ['name']
+    }
+  },
+  {
+    name: 'workflow_list',
+    description: 'Список сохранённых workflow: имя, число шагов, дата сохранения.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'workflow_delete',
+    description: 'Удалить сохранённый workflow.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Имя workflow.' } },
+      required: ['name']
+    }
+  },
+  {
+    name: 'schedule_add',
+    description: 'Добавить расписание: периодический запуск шагов или workflow по таймеру chrome.alarms. Без пользователя выполняются только шаги, разрешённые политикой (mode auto или policy allow); остальные пропускаются с пометкой. Итог приходит уведомлением.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Имя расписания (1–64 символа).' },
+        workflow: { type: 'string', description: 'Имя сохранённого workflow (вместо steps).' },
+        steps: {
+          type: 'array',
+          description: 'Шаги {tool, args} — если workflow не указан.',
+          items: {
+            type: 'object',
+            properties: {
+              tool: { type: 'string' },
+              args: { type: 'object' }
+            },
+            required: ['tool']
+          }
+        },
+        every_minutes: { type: 'number', description: 'Повторять каждые N минут (≥1).' },
+        daily_at: { type: 'string', description: 'Ежедневно в ЧЧ:ММ (например 09:30).' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'schedule_list',
+    description: 'Список расписаний: имя, шаги, период, последний запуск.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+  },
+  {
+    name: 'schedule_remove',
+    description: 'Удалить расписание и снять таймер.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Имя расписания.' } },
+      required: ['name']
+    }
   }
 ];
 

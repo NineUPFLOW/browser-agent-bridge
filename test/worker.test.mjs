@@ -105,7 +105,8 @@ function createChromeMock(overrides = {}) {
       createDocument: async () => {}
     },
     alarms: {
-      create: () => {},
+      create: (name, opts) => { calls.push({ api: 'alarms.create', name, opts }); },
+      clear: async (name) => { calls.push({ api: 'alarms.clear', name }); return true; },
       onAlarm: { addListener: (fn) => listeners.alarm.push(fn) }
     },
     debugger: {
@@ -1101,4 +1102,108 @@ test('tab_open split falls back to a plain tab when the companion is already in 
   assert.equal(result.result.tabId, 8, 'the tab still opens — the task needs it');
   const plain = worker.calls.find((c) => c.api === 'tabs.create' && c.opts && c.opts.splitWithTabId == null);
   assert.ok(plain, 'falls back to a plain create');
+});
+
+/* --------------------------------------- workflows & schedules (2.6) */
+
+test('a workflow is saved, listed, run and deleted', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+
+  const saved = await bridgeCall(worker.ws, 'workflow_save', {
+    name: 'утро',
+    steps: [{ tool: 'status', args: {} }, { tool: 'status', args: {} }]
+  }, 'wf-1');
+  assert.equal(saved.ok, true);
+  assert.equal(saved.result.steps, 2);
+
+  const listed = await bridgeCall(worker.ws, 'workflow_list', {}, 'wf-2');
+  assert.equal(listed.ok, true);
+  assert.equal(listed.result.workflows.length, 1);
+  assert.equal(listed.result.workflows[0].name, 'утро');
+
+  const ran = await bridgeCall(worker.ws, 'workflow_run', { name: 'утро' }, 'wf-3');
+  assert.equal(ran.ok, true);
+  assert.equal(ran.result.steps.length, 2);
+  assert.ok(ran.result.steps.every((s) => s.ok), 'both steps report ok');
+
+  const gone = await bridgeCall(worker.ws, 'workflow_delete', { name: 'утро' }, 'wf-4');
+  assert.equal(gone.ok, true);
+  const empty = await bridgeCall(worker.ws, 'workflow_list', {}, 'wf-5');
+  assert.equal(empty.result.workflows.length, 0);
+
+  const missing = await bridgeCall(worker.ws, 'workflow_run', { name: 'нету' }, 'wf-6');
+  assert.equal(missing.ok, false);
+  assert.match(JSON.stringify(missing.error), /не найден/i);
+});
+
+test('workflow steps cannot recurse or name unknown tools', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+
+  const recurse = await bridgeCall(worker.ws, 'workflow_save', {
+    name: 'loop',
+    steps: [{ tool: 'workflow_run', args: { name: 'loop' } }]
+  }, 'wf-r1');
+  assert.equal(recurse.ok, false);
+  assert.match(JSON.stringify(recurse.error), /запрещ|известн/i);
+
+  const unknown = await bridgeCall(worker.ws, 'workflow_save', {
+    name: 'мусор',
+    steps: [{ tool: 'launch_missiles', args: {} }]
+  }, 'wf-r2');
+  assert.equal(unknown.ok, false);
+});
+
+test('a schedule is added with a timer, listed and removed', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+
+  const added = await bridgeCall(worker.ws, 'schedule_add', {
+    name: 'пульс',
+    steps: [{ tool: 'status', args: {} }],
+    every_minutes: 15
+  }, 'sc-1');
+  assert.equal(added.ok, true);
+  assert.equal(added.result.everyMinutes, 15);
+  const alarm = worker.calls.find((c) => c.api === 'alarms.create' && String(c.name).startsWith('ba-sched:'));
+  assert.ok(alarm, 'the timer is created');
+  assert.equal(alarm.opts.periodInMinutes, 15, 'on the requested interval');
+
+  const listed = await bridgeCall(worker.ws, 'schedule_list', {}, 'sc-2');
+  assert.equal(listed.result.schedules.length, 1);
+  assert.equal(listed.result.schedules[0].name, 'пульс');
+
+  const removed = await bridgeCall(worker.ws, 'schedule_remove', { name: 'пульс' }, 'sc-3');
+  assert.equal(removed.ok, true);
+  const empty = await bridgeCall(worker.ws, 'schedule_list', {}, 'sc-4');
+  assert.equal(empty.result.schedules.length, 0);
+
+  const bad = await bridgeCall(worker.ws, 'schedule_add', { name: 'x', steps: [{ tool: 'status', args: {} }] }, 'sc-5');
+  assert.equal(bad.ok, false, 'neither interval nor daily time is rejected as ambiguous');
+});
+
+test('a scheduled run executes allowed steps, skips the rest and notifies', async () => {
+  // mode auto so the schedule itself may be saved; the dangerous eval step is
+  // still 'ask' by the dangerous-default policy, so the unattended run must
+  // skip it — exactly the case under test.
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+
+  await bridgeCall(worker.ws, 'schedule_add', {
+    name: 'вечер',
+    steps: [
+      { tool: 'status', args: {} },
+      { tool: 'eval', args: { code: '1+1' } }
+    ],
+    every_minutes: 30
+  }, 'sc-run1');
+
+  // The alarm fires later — dispatch it like chrome would.
+  for (const fn of worker.listeners.alarm) fn({ name: 'ba-sched:вечер' });
+  await tick(20);
+
+  const note = worker.calls.find((c) => c.api === 'notifications.create');
+  assert.ok(note, 'the run reports itself with a notification');
+  assert.match(note.opts.message, /status: ok/, 'the read-only step ran');
+  assert.match(note.opts.message, /пропущено/, 'the step needing approval is skipped unattended');
+
+  const listed = await bridgeCall(worker.ws, 'schedule_list', {}, 'sc-run2');
+  assert.ok(listed.result.schedules[0].lastRun > 0, 'the run is recorded');
 });

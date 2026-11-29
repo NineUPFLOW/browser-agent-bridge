@@ -21,7 +21,8 @@ const READONLY = new Set([
   'status', 'tabs_list', 'tabs_context', 'tabs_create', 'tabs_select',
   'read_page', 'get_page_text', 'find', 'screenshot', 'zoom', 'resize_window',
   'page_logs', 'read_console_messages', 'read_network_requests',
-  'downloads', 'wait_for', 'tab_activate', 'tab_open'
+  'downloads', 'wait_for', 'tab_activate', 'tab_open',
+  'workflow_list', 'schedule_list'
 ]);
 
 const RESTRICTED_URL = /^(chrome|edge|brave|opera|vivaldi|about|devtools|view-source|chrome-extension|moz-extension|chrome-search|chrome-untrusted):/i;
@@ -1241,6 +1242,85 @@ function stopPanelTask() {
 
 /* ------------------------------------------------------------------- tools */
 
+/* ------------------------------------------------- workflows & schedules */
+// Saved step lists (Automa-style workflows) and recurring runs on chrome.alarms
+// (the Claude-in-Chrome parity gap: scheduled tasks). A scheduled run happens
+// unattended, so steps the policy would ask about are SKIPPED with a note
+// instead of waiting for a click that never comes — approvals are the user's.
+const SCHED_PREFIX = 'ba-sched:';
+const RECURSION_TOOLS = new Set(['workflow_run', 'schedule_add', 'schedule_remove', 'schedule_list']);
+
+async function wfLoad() {
+  const got = await chrome.storage.local.get('ba_workflows');
+  return (got && got.ba_workflows) || {};
+}
+async function wfSave(map) { await chrome.storage.local.set({ ba_workflows: map }); }
+async function schedLoad() {
+  const got = await chrome.storage.local.get('ba_schedules');
+  return (got && got.ba_schedules) || {};
+}
+async function schedSave(map) { await chrome.storage.local.set({ ba_schedules: map }); }
+
+function validateSteps(steps) {
+  if (!Array.isArray(steps) || !steps.length) {
+    throw new ToolError('BAD_STEPS', 'steps — непустой список объектов {tool, args}.');
+  }
+  if (steps.length > 50) throw new ToolError('BAD_STEPS', 'Слишком много шагов: максимум 50.');
+  return steps.map((s, i) => {
+    const tool = String((s && s.tool) || '');
+    if (!HANDLERS[tool] || RECURSION_TOOLS.has(tool)) {
+      throw new ToolError('BAD_STEPS', 'Шаг ' + (i + 1) + ': неизвестный или запрещённый инструмент «' + tool + '».');
+    }
+    return { tool, args: (s && s.args && typeof s.args === 'object') ? s.args : {} };
+  });
+}
+
+function nextDaily(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  const next = new Date();
+  next.setHours(h, m, 0, 0);
+  if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+  return next.getTime();
+}
+
+function notifySafe(title, message) {
+  try {
+    chrome.notifications.create('ba:' + Date.now(), {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title,
+      message
+    });
+  } catch { /* notifications are best-effort */ }
+}
+
+async function runScheduledWorkflow(name) {
+  const map = await schedLoad();
+  const s = map[name];
+  if (!s) return;
+  if (state.settings.paused) {
+    notifySafe('Расписание «' + name + '» пропущено', 'Агент на паузе — нажмите «Продолжить» в панели.');
+    return;
+  }
+  const notes = [];
+  for (const step of (s.steps || [])) {
+    try {
+      const verdict = decide(step.tool, step.args, null);
+      if (verdict.policy !== 'allow') {
+        notes.push(step.tool + ': пропущено (нужно подтверждение пользователя)');
+        continue;
+      }
+      await runTool(step.tool, step.args);
+      notes.push(step.tool + ': ok');
+    } catch (err) {
+      notes.push(step.tool + ': ' + String((err && err.message) || err).slice(0, 90));
+    }
+  }
+  s.lastRun = Date.now();
+  await schedSave(map);
+  notifySafe('Расписание «' + name + '» выполнено', notes.join('\n').slice(0, 300) || 'без шагов');
+}
+
 const HANDLERS = {
   async status() {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }).catch(() => []);
@@ -2193,6 +2273,124 @@ const HANDLERS = {
     });
     return { ok: true, via: 'dom', ...res };
   },
+
+  /* -------------------------------------------- workflows and schedules */
+
+  async workflow_save(args) {
+    const name = String(args.name || '').trim();
+    if (!name || name.length > 64) throw new ToolError('BAD_NAME', 'Имя workflow: 1–64 символа.');
+    const steps = validateSteps(args.steps);
+    const map = await wfLoad();
+    map[name] = { steps, savedAt: Date.now() };
+    await wfSave(map);
+    return { ok: true, name, steps: steps.length };
+  },
+
+  async workflow_list() {
+    const map = await wfLoad();
+    return {
+      ok: true,
+      workflows: Object.entries(map).map(([name, w]) => ({
+        name,
+        steps: (w.steps || []).length,
+        savedAt: w.savedAt || 0
+      }))
+    };
+  },
+
+  async workflow_run(args) {
+    const name = String(args.name || '').trim();
+    const map = await wfLoad();
+    const wf = map[name];
+    if (!wf) throw new ToolError('NOT_FOUND', 'Workflow «' + name + '» не найден. См. workflow_list.');
+    const started = Date.now();
+    const results = [];
+    for (const step of wf.steps) {
+      try {
+        await runTool(step.tool, step.args);
+        results.push({ tool: step.tool, ok: true });
+      } catch (err) {
+        results.push({ tool: step.tool, ok: false, error: String((err && err.message) || err).slice(0, 160) });
+      }
+    }
+    return { ok: true, name, ms: Date.now() - started, steps: results };
+  },
+
+  async workflow_delete(args) {
+    const name = String(args.name || '').trim();
+    const map = await wfLoad();
+    if (!map[name]) throw new ToolError('NOT_FOUND', 'Workflow «' + name + '» не найден.');
+    delete map[name];
+    await wfSave(map);
+    return { ok: true, name, deleted: true };
+  },
+
+  async schedule_add(args) {
+    const name = String(args.name || '').trim();
+    if (!name || name.length > 64) throw new ToolError('BAD_NAME', 'Имя расписания: 1–64 символа.');
+    let steps;
+    if (args.workflow) {
+      const map = await wfLoad();
+      const wf = map[String(args.workflow)];
+      if (!wf) throw new ToolError('NOT_FOUND', 'Workflow «' + args.workflow + '» не найден.');
+      steps = wf.steps;
+    } else {
+      steps = validateSteps(args.steps);
+    }
+    const hasEvery = args.every_minutes != null;
+    const hasDaily = !!args.daily_at;
+    if (hasEvery === hasDaily) {
+      throw new ToolError('BAD_SCHEDULE', 'Укажи ровно одно: every_minutes (число ≥ 1) или daily_at (ЧЧ:ММ).');
+    }
+    const record = { steps, createdAt: Date.now(), lastRun: 0 };
+    if (hasEvery) {
+      const m = Number(args.every_minutes);
+      if (!Number.isFinite(m) || m < 1) throw new ToolError('BAD_SCHEDULE', 'every_minutes — число ≥ 1.');
+      record.everyMinutes = m;
+      try { chrome.alarms.create(SCHED_PREFIX + name, { periodInMinutes: m }); } catch { /* older chrome */ }
+    } else {
+      const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(args.daily_at));
+      if (!m) throw new ToolError('BAD_SCHEDULE', 'daily_at — время в формате ЧЧ:ММ, например 09:30.');
+      record.dailyAt = m[1].padStart(2, '0') + ':' + m[2];
+      try {
+        chrome.alarms.create(SCHED_PREFIX + name, { when: nextDaily(record.dailyAt), periodInMinutes: 1440 });
+      } catch { /* older chrome */ }
+    }
+    const map = await schedLoad();
+    map[name] = record;
+    await schedSave(map);
+    return {
+      ok: true,
+      name,
+      steps: steps.length,
+      everyMinutes: record.everyMinutes || null,
+      dailyAt: record.dailyAt || null
+    };
+  },
+
+  async schedule_list() {
+    const map = await schedLoad();
+    return {
+      ok: true,
+      schedules: Object.entries(map).map(([name, s]) => ({
+        name,
+        steps: (s.steps || []).length,
+        everyMinutes: s.everyMinutes || null,
+        dailyAt: s.dailyAt || null,
+        lastRun: s.lastRun || 0
+      }))
+    };
+  },
+
+  async schedule_remove(args) {
+    const name = String(args.name || '').trim();
+    const map = await schedLoad();
+    if (!map[name]) throw new ToolError('NOT_FOUND', 'Расписание «' + name + '» не найдено.');
+    delete map[name];
+    await schedSave(map);
+    try { await chrome.alarms.clear(SCHED_PREFIX + name); } catch { /* older chrome */ }
+    return { ok: true, name, removed: true };
+  },
 };
 
 /* ------------------------------------------------------------------- panel */
@@ -2374,6 +2572,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.alarms.create('oh-keepalive', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name && alarm.name.startsWith(SCHED_PREFIX)) {
+    runScheduledWorkflow(alarm.name.slice(SCHED_PREFIX.length)).catch(() => {});
+    return;
+  }
   if (alarm.name !== 'oh-keepalive') return;
   if (state.ws && state.ws.readyState === WebSocket.OPEN) {
     try { state.ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }

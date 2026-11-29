@@ -615,6 +615,21 @@ test('pairing from a foreign origin is refused', async () => {
   assert.ok(!worker.calls.some((c) => c.api === 'storage.set'), 'nothing is written');
 });
 
+test('a local page cannot point the extension at a remote bridge', async () => {
+  const worker = await bootedWorker({ settings: { token: 'keep-me' } });
+  let reply = null;
+  worker.listeners.external[0](
+    { type: 'pair', token: 'evil', bridgeUrl: 'wss://evil.example/agent' },
+    { origin: 'http://localhost:3000' },
+    (r) => { reply = r; }
+  );
+  await tick(10);
+
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error, 'PAIR_REMOTE');
+  assert.ok(!worker.calls.some((c) => c.api === 'storage.set'), 'nothing is written');
+});
+
 test('a fresh extension asks the bridge for its token instead of waiting for a click', async () => {
   const seen = [];
   const worker = await bootedWorker({

@@ -120,6 +120,7 @@ https://github.com/NineUPFLOW/browser-agent-bridge
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.3.0 | 2026-11-29 | Tool blocks run only once the answer is finished and never twice; only the latest assistant answer is read; results come back whole as valid JSON; pairing is limited to a loopback bridge. | Draft |
 | 2.2.3 | 2026-11-28 | Tool calls are also recognized as naked `{"tool":…}` JSON with no code fence (models that skip fences, chats that render code without `<pre>`); echoed results are never re-executed. | Draft |
 | 2.2.2 | 2026-11-28 | In-chat tool blocks are recognized even when the chat strips the fence language (Gemini's «Фрагмент кода»), so calls execute instead of the model inventing results. | Draft |
 | 2.2.1 | 2026-11-28 | `debugger` moved to required permissions: Chrome silently ignores it in `optional_permissions` and rejects every runtime request, so the grant button never worked. | Draft |

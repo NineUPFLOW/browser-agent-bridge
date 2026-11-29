@@ -90,6 +90,11 @@
   let busy = false;
   let pending = new Map();
   let seen = new Set();
+  // The answer seen on the previous tick: blocks run only once it stopped changing.
+  let pendingText = '';
+  // The answer node and calls of the last run, so a growing answer runs only its new calls.
+  let lastRun = null;
+  let runs = 0;
   const autoKey = 'browserAgentAuto:' + location.host;
   try {
     const saved = localStorage.getItem(autoKey);
@@ -312,7 +317,7 @@
 
   async function run(watched) {
     if (busy) return;
-    const calls = watched ? P.extractToolCalls(watched) : P.collectToolCalls(document);
+    const calls = Array.isArray(watched) ? watched : P.collectToolCalls(document);
     if (!calls.length) {
       log('в последнем ответе нет блоков browser-tool');
       return;
@@ -338,7 +343,9 @@
       }
     }
 
-    const payload = P.formatResult(results);
+    runs += 1;
+    // Long chats forget the protocol; restate it every few rounds.
+    const payload = P.formatResult(results, { remind: runs % 6 === 0 });
     const placed = putIntoChat(payload);
     if (placed && $('auto').checked) {
       pressSend();
@@ -406,8 +413,9 @@
               ok: true,
               url: location.href,
               text,
+              generating: P.isGenerating(document),
               fingerprint: text ? P.fingerprint(text) : '',
-              calls: text ? P.extractToolCalls(text) : []
+              calls: text ? P.collectToolCalls(document) : []
             };
           }
           case 'CHAT_TASK': {
@@ -426,7 +434,7 @@
               };
           }
           case 'CHAT_RESULT': {
-            const ok = await deliver(P.formatResult(Array.isArray(msg.results) ? msg.results : []));
+            const ok = await deliver(P.formatResult(Array.isArray(msg.results) ? msg.results : [], { remind: !!msg.remind }));
             return ok
               ? { ok: true }
               : {
@@ -465,19 +473,28 @@
   async function tick() {
     if (busy || takeover || !$('auto').checked) return;
     if (!$('auto').checked || document.hidden) return;
-    const text = P.lastAssistantText(document);
+    const hit = P.lastAssistant(document);
+    const text = hit ? hit.text : '';
     if (!text) return;
     const id = P.fingerprint(text);
     if (seen.has(id)) return;
-    const calls = P.collectToolCalls(document);
-    if (!calls.length) {
-      seen.add(id);
-      if (seen.size > seenLimit) seen = new Set([...seen].slice(-seenLimit));
+    // Still streaming: running now would execute half an answer, and the rest
+    // again once it grows. Wait for the stop button to go and the text to settle.
+    if (P.isGenerating(document) || text !== pendingText) {
+      pendingText = text;
       return;
     }
     seen.add(id);
+    if (seen.size > seenLimit) seen = new Set([...seen].slice(-seenLimit));
+    let calls = P.collectToolCalls(document);
+    const keys = calls.map(P.callKey);
+    if (lastRun && lastRun.el === hit.el && lastRun.keys.every((k, i) => keys[i] === k)) {
+      calls = calls.slice(lastRun.keys.length); // same answer grew: only the new calls
+    }
+    if (!calls.length) return;
+    lastRun = { el: hit.el, keys };
     log(`новый ответ: ${calls.length} вызов(а)`);
-    await run(text);
+    await run(calls);
   }
 
   $('nomodals').addEventListener('change', async () => {

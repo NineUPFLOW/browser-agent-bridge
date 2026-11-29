@@ -85,10 +85,16 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
 
   const composer = window.document.getElementById('composer');
   const ui = (id) => window.document.querySelector('[data-browser-agent="panel"]').shadowRoot.getElementById(id);
+  // One raw watcher interval. The watcher runs an answer only once it saw the
+  // same text twice, so `tick` (one settled observation) fires two of these.
+  const rawTick = async () => {
+    intervals.forEach((entry) => entry.fn());
+    await wait(30);
+  };
   const tick = async (times = 1) => {
     for (let i = 0; i < times; i += 1) {
-      intervals.forEach((entry) => entry.fn());
-      await wait(30);
+      await rawTick();
+      await rawTick();
     }
   };
   // Deliver a worker → content-script message (CHAT_*) and await the answer.
@@ -104,7 +110,7 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
       reject(new Error('no async listener for ' + msg.type));
     }
   });
-  return { window, sent, composer, dom, tick, intervals, ui, deliver };
+  return { window, sent, composer, dom, tick, rawTick, intervals, ui, deliver };
 }
 
 const toolAnswer = (tool, args) => 'Сейчас посмотрю.\n```browser-tool\n'
@@ -358,6 +364,76 @@ test('CHAT_MARK makes the watcher skip an answer the panel already ran', async (
 
   await tick(3);
   assert.equal(sent.filter((m) => m.type === 'run_tool').length, 0, 'marked answer is never re-run');
+
+  dom.window.close();
+});
+
+const runsOf = (sent) => sent.filter((m) => m.type === 'run_tool');
+
+test('an answer that is still streaming is not run until it is finished', async () => {
+  const { window, sent, dom, tick, rawTick } = mount({ answer: toolAnswer('status', {}) });
+  const stop = window.document.createElement('button');
+  stop.setAttribute('data-testid', 'stop-button');
+  window.document.body.appendChild(stop);
+
+  await tick(3);
+  assert.equal(runsOf(sent).length, 0, 'the stop button is on screen: still writing');
+
+  stop.remove();
+  await rawTick();
+  assert.equal(runsOf(sent).length, 1, 'runs as soon as the answer is done');
+
+  dom.window.close();
+});
+
+test('an answer that keeps growing is not run until the text settles', async () => {
+  const { window, sent, dom, rawTick } = mount({ answer: toolAnswer('status', {}) });
+  const answer = window.document.getElementById('answer');
+  await rawTick();
+  answer.textContent = toolAnswer('status', {}) + ' ещё текст';
+  await rawTick();
+  assert.equal(runsOf(sent).length, 0, 'text changed between ticks');
+  await rawTick();
+  assert.equal(runsOf(sent).length, 1);
+
+  dom.window.close();
+});
+
+test('when the same answer grows, only its new calls run', async () => {
+  const { window, sent, dom, tick } = mount({ answer: toolAnswer('status', {}) });
+  await tick();
+  assert.equal(runsOf(sent).length, 1);
+
+  const answer = window.document.getElementById('answer');
+  answer.textContent = toolAnswer('status', {}) + '\n' + toolAnswer('read_page', {});
+  await tick();
+  assert.deepEqual(runsOf(sent).map((r) => r.name), ['status', 'read_page'], 'status is not executed a second time');
+
+  dom.window.close();
+});
+
+test("a final plain answer never re-runs the previous answer's blocks", async () => {
+  const { window, sent, dom, tick } = mount({ answer: toolAnswer('click', { ref: 'ref_1' }) });
+  await tick();
+  assert.equal(runsOf(sent).length, 1);
+
+  const last = window.document.createElement('article');
+  last.setAttribute('data-message-author-role', 'assistant');
+  last.textContent = 'Готово, задача выполнена — кнопка нажата и форма отправлена.';
+  window.document.querySelector('main').appendChild(last);
+  await tick(2);
+  assert.equal(runsOf(sent).length, 1, 'the older click stays executed once');
+
+  dom.window.close();
+});
+
+test('CHAT_READ reports whether the chat is still writing', async () => {
+  const { window, deliver, dom } = mount({ answer: toolAnswer('status', {}) });
+  assert.equal((await deliver({ type: 'CHAT_READ' })).generating, false);
+  const stop = window.document.createElement('button');
+  stop.setAttribute('aria-label', 'Stop response');
+  window.document.body.appendChild(stop);
+  assert.equal((await deliver({ type: 'CHAT_READ' })).generating, true);
 
   dom.window.close();
 });

@@ -165,11 +165,44 @@ test('a browser-result block pasted back into the chat is never re-run', () => {
   assert.deepEqual(plain(calls), []);
 });
 
-test('the result block stays compact enough to paste back', () => {
+test('a normal page comes back whole, so the model sees every ref', () => {
   const block = P.formatResult([{ tool: 'read_page', ok: true, result: { text: 'x'.repeat(5000) } }]);
   assert.ok(block.startsWith('```browser-result'));
-  assert.ok(block.length < 1700, 'a huge page cannot blow up the chat context');
-  assert.ok(block.includes('"tool":"read_page"'));
+  const line = JSON.parse(block.split('\n')[1]);
+  assert.equal(line.result.text.length, 5000);
+});
+
+test('a huge result is cut but stays valid JSON with a hint', () => {
+  const block = P.formatResult([{ tool: 'read_page', ok: true, result: { text: 'x'.repeat(200000) } }]);
+  assert.ok(block.length < 31000, 'a huge page cannot blow up the chat context');
+  const line = JSON.parse(block.split('\n')[1]);
+  assert.equal(line.tool, 'read_page');
+  assert.equal(line.result.truncated, true);
+  assert.equal(line.result.total, 200000);
+  assert.match(line.result.hint, /обрезано/);
+});
+
+test('several results share the budget', () => {
+  const many = Array.from({ length: 10 }, () => ({ tool: 'get_page_text', ok: true, result: 'y'.repeat(20000) }));
+  const block = P.formatResult(many);
+  assert.ok(block.length < 33000);
+  for (const line of block.split('\n').slice(1, -1)) JSON.parse(line);
+});
+
+test('the reminder line is added only when asked', () => {
+  assert.ok(!P.formatResult([{ tool: 'status', ok: true, result: {} }]).includes('Напоминание'));
+  assert.ok(P.formatResult([{ tool: 'status', ok: true, result: {} }], { remind: true }).includes('Напоминание'));
+});
+
+test('a json fence without a tool key is never run, even with a name', () => {
+  assert.deepEqual(plain(P.extractToolCalls('```json\n{"name":"my-app","version":"1.0.0"}\n```')), []);
+  assert.equal(P.extractToolCalls('```json\n{"tool":"status"}\n```').length, 1);
+});
+
+test('the user turn with the example call is never taken for the answer', () => {
+  const dom = new JSDOM('<main><div class="prose" data-message-author-role="user"><pre><code class="language-browser-tool">'
+    + '{"tool":"read_page","args":{}}</code></pre> пример из промпта, достаточно длинный текст</div></main>');
+  assert.deepEqual(plain(P.collectToolCalls(dom.window.document)), []);
 });
 
 test('failures are reported as failures', () => {

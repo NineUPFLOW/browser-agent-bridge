@@ -116,6 +116,21 @@ function isLocalOrigin(origin) {
   return typeof origin === 'string' && LOCAL_ORIGIN.test(origin);
 }
 
+/**
+ * Pairing may only point the worker at a bridge on this machine. Any page on
+ * localhost (a dev server, some local tool) can send `pair`; without this check
+ * it could hand the browser to ws://anywhere.
+ */
+function isLoopbackBridge(value) {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'ws:' || url.protocol === 'wss:')
+      && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageExternal) {
   chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
     const origin = sender && (sender.origin || (sender.url || '').replace(/\/[^/]*$/, ''));
@@ -134,6 +149,10 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageE
       return;
     }
 
+    if (typeof msg.bridgeUrl === 'string' && msg.bridgeUrl.trim() && !isLoopbackBridge(msg.bridgeUrl.trim())) {
+      reply({ ok: false, error: 'PAIR_REMOTE', message: 'Мост должен быть на этом компьютере (ws://127.0.0.1)' });
+      return;
+    }
     state.settings.token = msg.token.trim();
     if (typeof msg.bridgeUrl === 'string' && msg.bridgeUrl.trim()) {
       state.settings.bridgeUrl = msg.bridgeUrl.trim();
@@ -179,7 +198,7 @@ async function autoPair() {
     const data = await res.json();
     if (!data || !data.ok || typeof data.token !== 'string' || !data.token) return false;
     state.settings.token = data.token;
-    if (data.bridgeUrl) state.settings.bridgeUrl = data.bridgeUrl;
+    if (data.bridgeUrl && isLoopbackBridge(data.bridgeUrl)) state.settings.bridgeUrl = data.bridgeUrl;
     await saveSettings();
     logActivity({ kind: 'pair', title: 'Токен получен от моста', detail: httpBase() });
     return true;
@@ -976,7 +995,7 @@ async function waitBrainAnswer(tabId, baseline, task) {
         stable = 0;
         prevFp = snap.fingerprint;
       }
-      if (stable >= 1 && snap.text) return snap;
+      if (stable >= 1 && snap.text && !snap.generating) return snap;
     }
     await sleep(800);
   }
@@ -1035,7 +1054,7 @@ async function runPanelTaskLoop(task) {
 
     if (task.stopped) return;
     taskEvent({ kind: 'status', text: 'Возвращаю результат чату…' }, task);
-    await chatDeliver(task.brainTabId, { type: 'CHAT_RESULT', results });
+    await chatDeliver(task.brainTabId, { type: 'CHAT_RESULT', results, remind: round % 6 === 0 });
   }
   throw new ToolError('TASK_TOO_LONG', 'Задача не завершилась за 20 шагов — остановлено.');
 }

@@ -64,14 +64,16 @@ async function encodeGif(frames, delay, filename) {
     gif.render();
   });
 
-  const url = URL.createObjectURL(blob);
+  // Offscreen documents have no chrome.downloads — hand the GIF back as a data
+  // URL and let the service worker (which has the Downloads API) save it.
+  const dataUrl = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('не удалось прочитать GIF'));
+    fr.readAsDataURL(blob);
+  });
   const name = filename || ('browser-agent-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.gif');
-  try {
-    await chrome.downloads.download({ url, filename: name, saveAs: false });
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
-  return { savedAs: name, bytes: blob.size, frames: frames.length, width, height };
+  return { savedAs: name, dataUrl, bytes: blob.size, frames: frames.length, width, height };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

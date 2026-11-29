@@ -1284,19 +1284,33 @@ const HANDLERS = {
       if (!chrome.windows || !chrome.windows.create) {
         throw new ToolError('NO_WINDOW_API', 'chrome.windows недоступен — параллельное окно создать нельзя.');
       }
-      let bounds = { width: 960, height: 1000 };
+      // Parallel view: tile the current window into the left half of its screen
+      // area and open the work tab in the right half — chat and page stay side
+      // by side, both fully visible.
+      let bounds = { left: 0, top: 0, width: 960, height: 1000 };
       try {
         const cur = await chrome.windows.getCurrent();
-        const half = Math.max(420, Math.round(cur.width * 0.52));
-        bounds = cur.width >= 1100
-          ? { left: cur.left + cur.width - half, top: cur.top, width: half, height: cur.height }
-          : { left: cur.left + cur.width + 8, top: cur.top, width: half, height: cur.height };
+        const half = Math.max(420, Math.floor(cur.width / 2));
+        bounds = {
+          left: cur.left + half,
+          top: cur.top,
+          width: cur.width - half,
+          height: cur.height
+        };
+        await chrome.windows.update(cur.id, { state: 'normal' }).catch(() => {});
+        await chrome.windows.update(cur.id, {
+          left: cur.left,
+          top: cur.top,
+          width: half,
+          height: cur.height
+        }).catch(() => {});
       } catch { /* keep defaults */ }
       const win = await chrome.windows.create({
         url,
         type: 'normal',
         focused: args.active !== false,
-        ...bounds,
+        left: Math.round(bounds.left),
+        top: Math.round(bounds.top),
         width: Math.round(Number(args.width || bounds.width)),
         height: Math.round(Number(args.height || bounds.height))
       });
@@ -1430,10 +1444,14 @@ const HANDLERS = {
         delay: 700,
         filename: args.filename ? String(args.filename) : undefined
       }).catch(() => null);
-      if (!res || res.ok === false) {
+      if (!res || res.ok === false || !res.dataUrl) {
         throw new ToolError('GIF_FAILED', (res && res.error) || 'Не удалось закодировать GIF.');
       }
-      return { ok: true, frames: frames.length, savedAs: res.savedAs, bytes: res.bytes, width: res.width, height: res.height };
+      const savedAs = res.savedAs || 'browser-agent.gif';
+      const downloadId = await chrome.downloads
+        .download({ url: res.dataUrl, filename: savedAs, saveAs: false })
+        .catch(() => null);
+      return { ok: true, frames: frames.length, savedAs, bytes: res.bytes, width: res.width, height: res.height, downloadId };
     }
     if (action === 'status') {
       return { ok: true, recording: gifRec.active, frames: gifRec.frames.length };
@@ -2073,8 +2091,14 @@ const HANDLERS = {
       return { ok: true, mode: 'viewport', width, height };
     }
 
-    await chrome.windows.update(tab.windowId, { width, height });
-    return { ok: true, mode: 'window', width, height };
+    const patch = { width, height };
+    if (args.left != null || args.top != null) {
+      patch.state = 'normal'; // bounds of a maximized window cannot move
+      if (args.left != null) patch.left = Math.round(Number(args.left));
+      if (args.top != null) patch.top = Math.round(Number(args.top));
+    }
+    await chrome.windows.update(tab.windowId, patch);
+    return { ok: true, mode: 'window', width, height, left: patch.left, top: patch.top };
   },
 
   async read_network_requests(args) {

@@ -59,7 +59,7 @@ export const TOOL_DEFINITIONS = [
         url: { type: 'string', description: 'Адрес. Можно без схемы; фраза без точки станет поиском.' },
         active: { type: 'boolean', description: 'Сделать активной (по умолчанию да).' },
         wait: { type: 'string', enum: ['load', 'none'] },
-        window: { type: 'boolean', description: 'Открыть в отдельном параллельном окне рядом с текущим — видно и чат, и рабочую вкладку одновременно.' },
+        window: { type: 'boolean', description: 'Параллельный просмотр: окно с чатом прижимается влево, рабочая вкладка открывается в правой половине экрана.' },
         width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию ~половина текущего).' },
         height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }
@@ -84,8 +84,8 @@ export const TOOL_DEFINITIONS = [
         url: { type: 'string', description: 'Адрес. Можно без схемы: "example.com" станет https://example.com, а фраза без точки — поиском DuckDuckGo.' },
         active: { type: 'boolean', description: 'Сделать вкладку активной (по умолчанию да).' },
         wait: { type: 'string', enum: ['load', 'none'], description: 'Ждать загрузки (по умолчанию load).' },
-        window: { type: 'boolean', description: 'Открыть в отдельном параллельном окне рядом с текущим — видно и чат, и рабочую вкладку одновременно.' },
-        width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию ~половина текущего).' },
+        window: { type: 'boolean', description: 'Параллельный просмотр: окно с чатом прижимается в левую половину экрана, рабочая вкладка открывается в правой — обе видны одновременно.' },
+        width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию — правая половина).' },
         height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }
     }
@@ -382,6 +382,8 @@ export const TOOL_DEFINITIONS = [
         height: { type: 'number' },
         viewport: { type: 'boolean', description: 'Менять вьюпорт, а не окно.' },
         reset: { type: 'boolean', description: 'Снять эмуляцию размера.' },
+        left: { type: 'number', description: 'Переместить окно: координата X левого края.' },
+        top: { type: 'number', description: 'Переместить окно: координата Y верхнего края.' },
         tabId: tabProp
       }
     }

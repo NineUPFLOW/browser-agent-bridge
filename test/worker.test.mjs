@@ -74,7 +74,7 @@ function createChromeMock(overrides = {}) {
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
-      sendMessage: async () => ({ ok: true })
+      sendMessage: async () => ({ ok: true, savedAs: 'browser-agent-test.gif', dataUrl: 'data:image/gif;base64,AAAA', bytes: 4, frames: 2, width: 64, height: 64 })
     },
     storage: {
       local: {
@@ -100,6 +100,10 @@ function createChromeMock(overrides = {}) {
       setBadgeBackgroundColor: async () => {}
     },
     sidePanel: { setPanelBehavior: async () => {} },
+    offscreen: {
+      hasDocument: async () => false,
+      createDocument: async () => {}
+    },
     alarms: {
       create: () => {},
       onAlarm: { addListener: (fn) => listeners.alarm.push(fn) }
@@ -116,7 +120,7 @@ function createChromeMock(overrides = {}) {
       request: async (perms) => { calls.push({ api: 'permissions.request', perms }); return true; }
     },
     windows: {
-      update: async () => ({}),
+      update: async (id, opts) => { calls.push({ api: 'windows.update', id, opts }); return {}; },
       getCurrent: async () => ({ id: 1, left: 0, top: 0, width: 1920, height: 1080 }),
       getLastFocused: async () => ({ id: 1, left: 0, top: 0, width: 1920, height: 1080 }),
       create: async (opts) => {
@@ -127,7 +131,10 @@ function createChromeMock(overrides = {}) {
     notifications: {
       create: async (id, opts) => { calls.push({ api: 'notifications.create', id, opts }); return 'n1'; }
     },
-    downloads: { search: async () => [] },
+    downloads: {
+      search: async () => [],
+      download: async (opts) => { calls.push({ api: 'downloads.download', opts }); return 42; }
+    },
     tabGroups: {
       query: async () => [{ id: 3, title: 'Покупки' }],
       update: async () => ({})
@@ -1008,6 +1015,10 @@ test('tab_open with window:true creates a parallel window beside the current one
   assert.ok(created, 'windows.create must be called');
   assert.ok(created.opts.width < 1920, 'the parallel window must be narrower than the screen');
   assert.ok(created.opts.left > 0, 'the parallel window must sit beside the current one');
+
+  const tiled = worker.calls.filter((c) => c.api === 'windows.update' && c.opts && c.opts.width === 960);
+  assert.ok(tiled.length >= 1, 'the chat window must be tiled into the left half (960px)');
+  assert.equal(created.opts.left, 960, 'the work window must start where the chat half ends');
 });
 
 test('record survives a service worker restart', async () => {
@@ -1033,4 +1044,23 @@ test('notify draws its icon from the extension root, not the worker folder', asy
   const created = worker.calls.find((c) => c.api === 'notifications.create');
   assert.ok(created, 'the notification must be created');
   assert.match(created.opts.iconUrl, /^chrome-extension:\/\//, 'icon URL must be absolute');
+});
+
+test('record stop saves the gif through the service worker downloads', async () => {
+  const settings = { mode: 'auto', policy: { record: 'allow' } };
+  const worker = await bootedWorker({ settings });
+  const started = await bridgeCall(worker.ws, 'record', { action: 'start' }, 'gif-s1');
+  assert.equal(started.ok, true);
+
+  await new Promise((r) => setTimeout(r, 450)); // let the frame throttle pass
+  await bridgeCall(worker.ws, 'record', { action: 'status' }, 'gif-s2'); // captures frame two
+
+  const stop = await bridgeCall(worker.ws, 'record', { action: 'stop' }, 'gif-s3');
+  assert.equal(stop.ok, true, 'stop must encode and save');
+  assert.ok(stop.result.frames >= 2);
+
+  const dl = worker.calls.find((c) => c.api === 'downloads.download');
+  assert.ok(dl, 'the gif must be saved through chrome.downloads in the worker');
+  assert.match(dl.opts.url, /^data:image\/gif/, 'the offscreen document hands the gif over as a data URL');
+  assert.equal(stop.result.downloadId, 42);
 });

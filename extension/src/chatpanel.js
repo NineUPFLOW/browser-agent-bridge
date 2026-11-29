@@ -6,11 +6,12 @@
  */
 (function mountChatPanel() {
   if (window.top !== window) return;
+  const P = window.BrowserAgentParse;
+  // parse-tools.js loads first; if it is not there yet, bail out WITHOUT the
+  // mounted flag so the next injection attempt can still succeed.
+  if (!P) return;
   if (document.documentElement.hasAttribute('data-browser-agent-mounted')) return;
   document.documentElement.setAttribute('data-browser-agent-mounted', '1');
-
-  const P = window.BrowserAgentParse;
-  if (!P) return;
 
   const host = document.createElement('div');
   host.setAttribute('data-browser-agent', 'panel');
@@ -362,6 +363,98 @@
     }
   });
 
+  /* ------------------------------------------- driven by the side panel */
+
+  // The side panel runs the same loop from the service worker, so it keeps
+  // working while this tab is in the background. While the panel drives, the
+  // local watcher stands down (takeover) — otherwise the same answer would be
+  // executed twice. CHAT_MARK remembers answers the panel already ran so the
+  // local watcher does not re-run them after the task ends.
+  let takeover = false;
+
+  async function deliver(text) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (putIntoChat(text)) {
+        await new Promise((r) => setTimeout(r, 140));
+        pressSend();
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return false;
+  }
+
+  if (chrome.runtime.onMessage && chrome.runtime.onMessage.addListener) {
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (!msg || typeof msg.type !== 'string' || msg.type.indexOf('CHAT_') !== 0) return false;
+      (async () => {
+        switch (msg.type) {
+          case 'CHAT_STATE':
+            return {
+              ok: true,
+              url: location.href,
+              host: location.host,
+              takeover,
+              hasComposer: !!inputBox()
+            };
+          case 'CHAT_TAKEOVER':
+            takeover = !!msg.on;
+            return { ok: true, takeover };
+          case 'CHAT_READ': {
+            const text = P.lastAssistantText(document) || '';
+            return {
+              ok: true,
+              url: location.href,
+              text,
+              fingerprint: text ? P.fingerprint(text) : '',
+              calls: text ? P.extractToolCalls(text) : []
+            };
+          }
+          case 'CHAT_TASK': {
+            // The protocol prompt goes in once per conversation; a marker from
+            // its first line tells us the brain already knows the rules.
+            const body = (document.body && document.body.innerText) || '';
+            const preamble = body.indexOf('расширение Browser Agent') === -1
+              ? P.protocolPrompt(Array.isArray(msg.tools) ? msg.tools : []) + '\n\n'
+              : '';
+            const ok = await deliver(preamble + 'Задача: ' + String(msg.text || ''));
+            return ok
+              ? { ok: true, instructed: !!preamble }
+              : {
+                ok: false,
+                error: { code: 'SEND_FAILED', message: 'Не удалось отправить задачу в чат: нет поля ввода.' }
+              };
+          }
+          case 'CHAT_RESULT': {
+            const ok = await deliver(P.formatResult(Array.isArray(msg.results) ? msg.results : []));
+            return ok
+              ? { ok: true }
+              : {
+                ok: false,
+                error: { code: 'SEND_FAILED', message: 'Не удалось отправить результат в чат.' }
+              };
+          }
+          case 'CHAT_MARK':
+            if (msg.fingerprint) seen.add(String(msg.fingerprint));
+            return { ok: true };
+          default:
+            return { ok: false, error: { code: 'UNKNOWN_CHAT_MSG', message: msg.type } };
+        }
+      })().then(
+        (res) => { try { sendResponse(res); } catch { /* page navigated */ } },
+        (err) => {
+          try {
+            sendResponse({
+              ok: false,
+              error: { code: 'CHAT_HANDLER', message: String((err && err.message) || err) }
+            });
+          } catch { /* page navigated */ }
+        }
+      );
+      return true; // async sendResponse
+    });
+  }
+
   /* --------------------------------------------------------- watch mode */
 
   // The point of watching: an agent chat (OpenHands, Claude Code web, anything
@@ -370,7 +463,7 @@
   const seenLimit = 200;
 
   async function tick() {
-    if (busy || !$('auto').checked) return;
+    if (busy || takeover || !$('auto').checked) return;
     if (!$('auto').checked || document.hidden) return;
     const text = P.lastAssistantText(document);
     if (!text) return;

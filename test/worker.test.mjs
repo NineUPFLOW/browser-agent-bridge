@@ -17,8 +17,14 @@ const SRC = fs.readFileSync(
   fileURLToPath(new URL('../extension/src/background.js', import.meta.url)),
   'utf8'
 );
+// The worker picks brain tabs by matching manifest content_scripts patterns,
+// so the mock must serve the real ones or every task fails with NO_BRAIN.
+const MANIFEST = JSON.parse(fs.readFileSync(
+  fileURLToPath(new URL('../extension/manifest.json', import.meta.url)), 'utf8'
+));
 
 const TAB = { id: 7, windowId: 1, url: 'https://shop.example.com/cart', title: 'Корзина', active: true, status: 'complete', pinned: false, groupId: -1 };
+const BRAIN_TAB = { id: 21, windowId: 1, url: 'https://chatgpt.com/c/abc123', title: 'ChatGPT', active: false, status: 'complete', pinned: false, groupId: -1 };
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -57,13 +63,13 @@ class FakeWebSocket {
 
 function createChromeMock(overrides = {}) {
   const calls = [];
-  const listeners = { connect: [], message: [], alarm: [], external: [] };
+  const listeners = { connect: [], message: [], alarm: [], external: [], removed: [] };
   const store = { settings: overrides.settings || {} };
 
   const chrome = {
     runtime: {
       getURL: (p) => 'chrome-extension://test/' + p,
-      getManifest: () => ({ version: '2.0.0' }),
+      getManifest: () => ({ version: '2.0.0', content_scripts: MANIFEST.content_scripts }),
       onConnect: { addListener: (fn) => listeners.connect.push(fn) },
       onMessage: { addListener: (fn) => listeners.message.push(fn) },
       onMessageExternal: { addListener: (fn) => listeners.external.push(fn) },
@@ -109,9 +115,16 @@ function createChromeMock(overrides = {}) {
     },
     tabs: {
       onUpdated: { addListener: () => {}, removeListener: () => {} },
-      onRemoved: { addListener: () => {} },
-      query: async () => [TAB],
-      get: async (id) => (id === TAB.id ? TAB : Promise.reject(new Error('no tab'))),
+      onRemoved: { addListener: (fn) => listeners.removed.push(fn) },
+      query: async () => (overrides.tabList || [TAB]),
+      get: async (id) => {
+        if (id === TAB.id) return TAB;
+        if (overrides.tabList) {
+          const found = overrides.tabList.find((t) => t.id === id);
+          if (found) return found;
+        }
+        return Promise.reject(new Error('no tab'));
+      },
       create: async ({ url }) => ({ ...TAB, id: 8, url }),
       update: async (id, props) => { calls.push({ api: 'tabs.update', id, props }); return { ...TAB, ...props }; },
       remove: async (id) => { calls.push({ api: 'tabs.remove', id }); },
@@ -120,6 +133,31 @@ function createChromeMock(overrides = {}) {
       captureVisibleTab: async () => 'data:image/png;base64,AAAA',
       sendMessage: async (tabId, msg) => {
         calls.push({ api: 'tabs.sendMessage', tabId, type: msg.type });
+        // The brain tab speaks CHAT_*; a scripted `chatBrain` override plays the
+        // role of the real chat page (answer queue with stable fingerprints).
+        const brain = overrides.chatBrain;
+        if (brain && String(msg.type).startsWith('CHAT_')) {
+          if (msg.type === 'CHAT_STATE') {
+            return { ok: true, hasComposer: true, url: BRAIN_TAB.url };
+          }
+          if (msg.type === 'CHAT_TAKEOVER') {
+            brain.takeover.push(!!msg.on);
+            return { ok: true };
+          }
+          if (msg.type === 'CHAT_TASK') {
+            brain.sent.push(msg); // { text, tools } — the content script adds the protocol prompt
+            return { ok: true };
+          }
+          if (msg.type === 'CHAT_RESULT') {
+            brain.results.push(msg.results);
+            return { ok: true };
+          }
+          if (msg.type === 'CHAT_READ') {
+            return brain.reads.length
+              ? brain.reads.shift()
+              : (brain.fallback || { ok: true, text: 'готово', fingerprint: 'fp-final', calls: [] });
+          }
+        }
         if (!overrides.contentReady) {
           throw new Error('Could not establish connection. Receiving end does not exist.');
         }
@@ -716,4 +754,165 @@ test('the automation switch is stored, not just remembered in the panel', async 
   assert.equal(stored.value.settings.mode, 'auto');
   await ask(worker, { type: 'set_mode', mode: 'nonsense' });
   assert.equal(worker.calls.filter((c) => c.api === 'storage.set').pop().value.settings.mode, 'auto', 'junk is ignored');
+});
+
+/* ---------------------------------------------------- panel task (chat brain) */
+
+function makeChatBrain(reads, fallback) {
+  return { reads: [...reads], fallback, sent: [], results: [], takeover: [] };
+}
+
+const fp = (text, calls = []) => ({ ok: true, text, fingerprint: 'fp-' + text, calls });
+
+test('task_tabs splits chat brains from ordinary targets', async () => {
+  const worker = bootWorker({ settings: { token: '' }, tabList: [BRAIN_TAB, TAB] });
+  await tick(10);
+  const res = await ask(worker, { type: 'task_tabs' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.brains.map((b) => b.tabId), [BRAIN_TAB.id]);
+  assert.deepEqual(res.targets.map((t) => t.tabId), [TAB.id]);
+});
+
+test('task_start without an open chat fails with NO_BRAIN', async () => {
+  const worker = bootWorker({ settings: { token: '' }, tabList: [TAB] });
+  await tick(10);
+  const res = await ask(worker, { type: 'task_start', text: 'сделай что-нибудь' });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, 'NO_BRAIN');
+});
+
+test('task_start rejects an empty task', async () => {
+  const worker = bootWorker({ settings: { token: '' }, tabList: [BRAIN_TAB, TAB] });
+  await tick(10);
+  const res = await ask(worker, { type: 'task_start', text: '   ' });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, 'EMPTY_TASK');
+});
+
+test('a panel task runs end to end: prompt in, tool call, result back, done', async () => {
+  const brain = makeChatBrain([
+    fp('старый ответ до задачи'),                       // baseline read
+    fp('Прочитай корзину', [{ tool: 'read_page', args: {} }]), // new answer, poll 1
+    fp('Прочитай корзину', [{ tool: 'read_page', args: {} }]), // stable, poll 2
+    fp('Готово, вижу кнопку Оплатить'),                // final answer, poll 1
+    fp('Готово, вижу кнопку Оплатить')                 // stable, poll 2
+  ]);
+  const worker = bootWorker({
+    settings: { token: '', mode: 'auto' },
+    tabList: [BRAIN_TAB, TAB],
+    contentReady: true,
+    chatBrain: brain
+  });
+  await tick(10);
+  const panel = attachPanel(worker);
+
+  const started = await ask(worker, { type: 'task_start', text: 'прочитай корзину' });
+  assert.equal(started.ok, true);
+  assert.equal(started.task.status, 'running');
+  assert.equal(started.task.brainTabId, BRAIN_TAB.id);
+  assert.equal(started.task.targetTabId, TAB.id);
+
+  const done = await waitFor(() => {
+    const st = panel.messages.filter((m) => m.type === 'state').at(-1);
+    return st && st.state.task && st.state.task.status !== 'running' ? st.state.task : null;
+  }, 15000);
+  assert.equal(done.status, 'done');
+
+  // The brain got the task text plus the tool list the content script needs to
+  // build the protocol prompt.
+  assert.equal(brain.sent.length, 1);
+  assert.match(brain.sent[0].text, /прочитай корзину/i);
+  assert.ok(Array.isArray(brain.sent[0].tools) && brain.sent[0].tools.length > 5);
+  assert.ok(brain.sent[0].tools.some((t) => t.name === 'read_page'));
+  assert.equal(brain.results.length, 1);
+  assert.equal(brain.results[0][0].tool, 'read_page');
+  assert.equal(brain.results[0][0].ok, true);
+
+  // Takeover is on for the whole task and off at the end.
+  assert.deepEqual(brain.takeover, [true, false]);
+
+  // The transcript carries the user line, the assistant answer and the tool run.
+  const kinds = done.log.map((e) => e.kind);
+  assert.ok(kinds.includes('user'));
+  assert.ok(kinds.includes('assistant'));
+  assert.ok(kinds.includes('tool_start'));
+  assert.ok(kinds.includes('tool_end'));
+
+  // The tool actually hit the target tab, not the brain.
+  const extract = worker.calls.find((c) => c.api === 'tabs.sendMessage' && c.type === 'OH_EXTRACT');
+  assert.ok(extract, 'read_page must reach the target page');
+  assert.equal(extract.tabId, TAB.id);
+});
+
+test('a second task while one is running is refused with TASK_BUSY', async () => {
+  const brain = makeChatBrain([fp('пока думаю')], fp('пока думаю'));
+  const worker = bootWorker({
+    settings: { token: '', mode: 'auto' },
+    tabList: [BRAIN_TAB, TAB],
+    contentReady: true,
+    chatBrain: brain
+  });
+  await tick(10);
+
+  const first = await ask(worker, { type: 'task_start', text: 'первая задача' });
+  assert.equal(first.ok, true);
+  const second = await ask(worker, { type: 'task_start', text: 'вторая задача' });
+  assert.equal(second.ok, false);
+  assert.equal(second.error.code, 'TASK_BUSY');
+
+  const stopped = await ask(worker, { type: 'task_stop' });
+  assert.equal(stopped.stopped, true);
+  await tick(50); // let the loop see the flag and wind down
+});
+
+test('task_stop ends a running task and turns the takeover off', async () => {
+  // The brain never produces a new fingerprint, so the loop waits until stopped.
+  const brain = makeChatBrain([fp('тишина')], fp('тишина'));
+  const worker = bootWorker({
+    settings: { token: '', mode: 'auto' },
+    tabList: [BRAIN_TAB, TAB],
+    contentReady: true,
+    chatBrain: brain
+  });
+  await tick(10);
+  const panel = attachPanel(worker);
+
+  const started = await ask(worker, { type: 'task_start', text: 'жди вечно' });
+  assert.equal(started.ok, true);
+
+  const stopped = await ask(worker, { type: 'task_stop' });
+  assert.equal(stopped.ok, true);
+  assert.equal(stopped.stopped, true);
+
+  const final = await waitFor(() => {
+    const st = panel.messages.filter((m) => m.type === 'state').at(-1);
+    return st && st.state.task && st.state.task.status === 'stopped' ? st.state.task : null;
+  }, 5000);
+  assert.equal(final.status, 'stopped');
+  await waitFor(() => brain.takeover.includes(false), 5000);
+});
+
+test('closing the brain tab during a task fails it with a clear error', async () => {
+  const brain = makeChatBrain([fp('тишина')], fp('тишина'));
+  const worker = bootWorker({
+    settings: { token: '', mode: 'auto' },
+    tabList: [BRAIN_TAB, TAB],
+    contentReady: true,
+    chatBrain: brain
+  });
+  await tick(10);
+  const panel = attachPanel(worker);
+
+  const started = await ask(worker, { type: 'task_start', text: 'не закрывай меня' });
+  assert.equal(started.ok, true);
+
+  assert.equal(worker.listeners.removed.length, 1, 'worker listens for tab close');
+  worker.listeners.removed[0](BRAIN_TAB.id);
+
+  const failed = await waitFor(() => {
+    const st = panel.messages.filter((m) => m.type === 'state').at(-1);
+    return st && st.state.task && st.state.task.status === 'error' ? st.state.task : null;
+  }, 5000);
+  assert.equal(failed.status, 'error');
+  assert.match(failed.log.map((e) => e.text || '').join('\n'), /закрылась/);
 });

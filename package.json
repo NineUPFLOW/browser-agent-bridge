@@ -1,6 +1,6 @@
 {
   "name": "browser-agent-bridge",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Chrome extension + local bridge that lets any AI agent drive the browser",
@@ -25,7 +25,7 @@
     "jsdom": "^31.0.1"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "bin": {
     "agent-browser": "bin/agent-browser.mjs"

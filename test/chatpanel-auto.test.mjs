@@ -32,6 +32,7 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
       <article data-message-author-role="assistant" id="answer">${answer}</article>
     </main>
     <textarea id="composer"></textarea>
+    <button data-testid="send-button"></button>
   </body></html>`, { url: 'https://app.all-hands.dev/conversations/1', runScripts: 'outside-only', pretendToBeVisual: true });
 
   const { window } = dom;
@@ -55,6 +56,7 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
     }
   };
 
+  const msgListeners = [];
   window.chrome = {
     runtime: {
       connect: () => {
@@ -62,7 +64,8 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
         return port;
       },
       sendMessage: (msg) => { sent.push(msg); return Promise.resolve({ ok: true, tools: [{ name: 'read_page' }], source: 'local' }); },
-      getManifest: () => ({ version: '1.1.4' })
+      getManifest: () => ({ version: '1.1.4' }),
+      onMessage: { addListener: (fn) => msgListeners.push(fn) }
     }
   };
   Object.defineProperty(window, 'crypto', {
@@ -88,7 +91,20 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false 
       await wait(30);
     }
   };
-  return { window, sent, composer, dom, tick, intervals, ui };
+  // Deliver a worker → content-script message (CHAT_*) and await the answer.
+  const deliver = (msg) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no answer for ' + msg.type)), 4000);
+    let pending = false;
+    for (const fn of msgListeners) {
+      const ret = fn(msg, {}, (res) => { clearTimeout(timer); resolve(res); });
+      if (ret === true) pending = true;
+    }
+    if (!msgListeners.length || !pending) {
+      clearTimeout(timer);
+      reject(new Error('no async listener for ' + msg.type));
+    }
+  });
+  return { window, sent, composer, dom, tick, intervals, ui, deliver };
 }
 
 const toolAnswer = (tool, args) => 'Сейчас посмотрю.\n```browser-tool\n'
@@ -255,6 +271,93 @@ test('a dead worker says so at once instead of hanging for a minute', async () =
   const logText = ui('log').textContent;
   assert.match(logText, /обновите вкладку|F5/, 'the log tells the user what to do');
   assert.match(logText, /✗ status/, 'the tool reports the failure instead of a fake success');
+
+  dom.window.close();
+});
+
+/* ------------------------------------------- driven by the side panel (CHAT_*) */
+
+test('CHAT_STATE answers with composer availability', async () => {
+  const { deliver, dom } = mount({ answer: '<p>тишина</p>' });
+  const res = await deliver({ type: 'CHAT_STATE' });
+  assert.equal(res.ok, true);
+  assert.equal(res.hasComposer, true);
+  assert.match(res.url, /all-hands\.dev/);
+  dom.window.close();
+});
+
+test('CHAT_READ returns the last answer with a stable fingerprint and its calls', async () => {
+  const { deliver, dom } = mount({ answer: toolAnswer('read_page', { filter: 'interactive' }) });
+  const first = await deliver({ type: 'CHAT_READ' });
+  assert.equal(first.ok, true);
+  assert.match(first.text, /read_page/);
+  assert.ok(first.fingerprint, 'fingerprint present');
+  assert.equal(first.calls.length, 1);
+  assert.equal(first.calls[0].tool, 'read_page');
+
+  const second = await deliver({ type: 'CHAT_READ' });
+  assert.equal(second.fingerprint, first.fingerprint, 'unchanged answer keeps its fingerprint');
+  dom.window.close();
+});
+
+test('CHAT_TASK prepends the protocol prompt once and lands in the composer', async () => {
+  const { deliver, composer, dom } = mount({ answer: '<p>тишина</p>' });
+
+  const res = await deliver({ type: 'CHAT_TASK', text: 'прочитай корзину', tools: [{ name: 'read_page' }] });
+  assert.equal(res.ok, true);
+  assert.equal(res.instructed, true, 'first task carries the instruction');
+  assert.match(composer.value, /управляешь моим браузером/);
+  assert.match(composer.value, /прочитай корзину/);
+
+  dom.window.close();
+});
+
+test('CHAT_RESULT puts the browser-result block into the composer', async () => {
+  const { deliver, composer, dom } = mount({ answer: '<p>тишина</p>' });
+
+  const res = await deliver({
+    type: 'CHAT_RESULT',
+    results: [{ tool: 'read_page', ok: true, result: { text: 'Корзина: 12 990 ₽' } }]
+  });
+  assert.equal(res.ok, true);
+  assert.match(composer.value, /```browser-result/);
+  assert.match(composer.value, /Корзина/);
+
+  dom.window.close();
+});
+
+test('CHAT_TAKEOVER stands the local watcher down while the panel drives', async () => {
+  const { deliver, sent, dom, tick } = mount({ answer: toolAnswer('status', {}) });
+
+  await tick(); // local watcher runs the answer once
+  assert.equal(sent.filter((m) => m.type === 'run_tool').length, 1);
+
+  const on = await deliver({ type: 'CHAT_TAKEOVER', on: true });
+  assert.equal(on.takeover, true);
+
+  // a brand-new answer arrives while the panel drives: the watcher must skip it
+  const answer = dom.window.document.getElementById('answer');
+  answer.textContent = toolAnswer('click', { ref: 'ref_9' });
+  await tick(3);
+  assert.equal(sent.filter((m) => m.type === 'run_tool').length, 1, 'takeover silences the watcher');
+
+  const off = await deliver({ type: 'CHAT_TAKEOVER', on: false });
+  assert.equal(off.takeover, false);
+  await tick();
+  assert.equal(sent.filter((m) => m.type === 'run_tool').length, 2, 'watcher resumes after the task');
+
+  dom.window.close();
+});
+
+test('CHAT_MARK makes the watcher skip an answer the panel already ran', async () => {
+  const { deliver, sent, dom, tick } = mount({ answer: toolAnswer('status', {}) });
+
+  const read = await deliver({ type: 'CHAT_READ' });
+  const marked = await deliver({ type: 'CHAT_MARK', fingerprint: read.fingerprint });
+  assert.equal(marked.ok, true);
+
+  await tick(3);
+  assert.equal(sent.filter((m) => m.type === 'run_tool').length, 0, 'marked answer is never re-run');
 
   dom.window.close();
 });

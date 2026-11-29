@@ -48,6 +48,7 @@ const state = {
   snapshots: new Map(),   // tabId -> { at, url, title, items: Map }
   locks: new Map(),       // tabId -> Promise chain tail
   cancelled: new Set(),   // request ids the caller gave up on
+  task: null,             // active panel-driven agent task (Claude-in-Chrome flow)
   version: chrome.runtime.getManifest().version
 };
 
@@ -80,7 +81,8 @@ function snapshot() {
     activeTools: state.activeTools,
     lastError: state.lastError,
     activity: state.activity.slice(-60),
-    approvals: [...state.approvals.values()]
+    approvals: [...state.approvals.values()],
+    task: typeof publicTask === 'function' ? publicTask() : null
   };
 }
 
@@ -422,6 +424,10 @@ async function hasCdp() {
 async function ensureCdp(tabId) {
   const target = { tabId };
   if (cdpSessions.has(tabId)) return target;
+  if (!chrome.debugger) {
+    throw new ToolError('DEBUGGER_UNAVAILABLE',
+      'Отладка страниц недоступна: разрешите право «Отладчик» в настройках расширения.');
+  }
   try {
     await chrome.debugger.attach(target, '1.3');
   } catch (err) {
@@ -539,6 +545,7 @@ async function clickAt(tab, coord, options = {}) {
   const button = options.button === 'right' ? 'right' : 'left';
 
   await ensureContent(tab);
+  sendToTab(tab.id, 'OH_HIGHLIGHT', { x, y }).catch(() => {});
   sendToTab(tab.id, 'OH_CURSOR', { x, y }).catch(() => {});
 
   if (await hasCdp()) {
@@ -802,6 +809,328 @@ async function runTool(name, args, requestId = '') {
   }
 }
 
+/* ------------------------------------------------ panel task (chat brain) */
+
+// The side panel drives a cloud chat the way Claude in Chrome drives Claude:
+// the chat tab is the brain, this worker is the hands. Match patterns come from
+// the manifest, so every site that gets the in-page widget is also a brain.
+function chatPatterns() {
+  try {
+    const cs = chrome.runtime.getManifest().content_scripts || [];
+    return cs.flatMap((c) => c.matches || []);
+  } catch {
+    return [];
+  }
+}
+
+function patternToRegex(pattern) {
+  const m = /^(\*|https?):\/\/([^/]+)(\/.*)$/.exec(pattern);
+  if (!m) return null;
+  const scheme = m[1] === '*' ? 'https?' : m[1].replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  const host = m[2]
+    .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/^\*\./, '(?:[^./]+\\.)?');
+  const path = m[3].replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${scheme}://${host}${path}$`);
+}
+
+let chatRegexCache = null;
+function isChatUrl(url) {
+  if (!chatRegexCache) chatRegexCache = chatPatterns().map(patternToRegex).filter(Boolean);
+  try {
+    return chatRegexCache.some((re) => re.test(url));
+  } catch {
+    return false;
+  }
+}
+
+function publicTab(t) {
+  return {
+    tabId: t.id,
+    title: t.title || '',
+    url: t.url || '',
+    active: !!t.active,
+    lastAccessed: t.lastAccessed || 0
+  };
+}
+
+async function listBrainTabs() {
+  const all = await chrome.tabs.query({});
+  const http = all.filter((t) => t.url && /^https?:/.test(t.url));
+  return {
+    brains: http.filter((t) => isChatUrl(t.url)).map(publicTab),
+    targets: http.filter((t) => !isChatUrl(t.url)).map(
+      (t) => publicTab(t)
+    )
+  };
+}
+
+async function ensureChatContent(tabId) {
+  try {
+    const ping = await chrome.tabs.sendMessage(tabId, { type: 'CHAT_STATE' });
+    if (ping && ping.ok) return;
+  } catch { /* not injected yet */ }
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['src/parse-tools.js', 'src/chatpanel.js']
+  });
+  for (let i = 0; i < 5; i += 1) {
+    try {
+      const ping = await chrome.tabs.sendMessage(tabId, { type: 'CHAT_STATE' });
+      if (ping && ping.ok) return;
+    } catch { /* retry */ }
+    await sleep(150);
+  }
+  throw new ToolError('CONTENT_UNAVAILABLE',
+    'Не удалось подключиться к вкладке чата. Обновите её (F5) и повторите.');
+}
+
+async function chatRead(tabId) {
+  try {
+    const res = await chrome.tabs.sendMessage(tabId, { type: 'CHAT_READ' });
+    if (res && res.ok) return res;
+    throw new ToolError((res && res.error && res.error.code) || 'CHAT_READ',
+      (res && res.error && res.error.message) || 'Чат не прочитал ответ.');
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    const alive = await chrome.tabs.get(tabId).catch(() => null);
+    if (!alive) throw new ToolError('BRAIN_GONE', 'Вкладка чата закрыта.');
+    throw new ToolError('BRAIN_UNAVAILABLE',
+      'Вкладка чата не отвечает (' + String(err && err.message || err) + '). Обновите её (F5).');
+  }
+}
+
+async function chatDeliver(tabId, msg) {
+  let last = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let res;
+    try {
+      res = await chrome.tabs.sendMessage(tabId, msg);
+    } catch (err) {
+      last = { code: 'BRAIN_UNAVAILABLE', message: String(err && err.message || err) };
+      await sleep(400);
+      continue;
+    }
+    if (res && res.ok) return res;
+    last = (res && res.error) || { code: 'CHAT_DELIVER', message: 'Чат не принял сообщение.' };
+    if (last.code === 'SEND_FAILED' || last.code === 'NO_COMPOSER') {
+      await sleep(500);
+      continue;
+    }
+    break;
+  }
+  throw new ToolError((last && last.code) || 'CHAT_DELIVER',
+    (last && last.message) || 'Не удалось отправить сообщение в чат.');
+}
+
+function taskEvent(event, task = state.task) {
+  if (!task) return;
+  const entry = { ts: Date.now(), ...event };
+  task.log.push(entry);
+  if (task.log.length > 300) task.log.shift();
+  // only broadcast when this task is still the active one
+  if (state.task === task) {
+    broadcast({ type: 'task_event', event: entry });
+    pushState();
+  }
+}
+
+function publicTask() {
+  const t = state.task;
+  if (!t) return null;
+  return {
+    id: t.id,
+    text: t.text,
+    status: t.status,
+    round: t.round,
+    brainTabId: t.brainTabId,
+    targetTabId: t.targetTabId,
+    startedAt: t.startedAt,
+    error: t.error,
+    log: t.log.slice(-120)
+  };
+}
+
+/**
+ * Wait until the brain's last answer is new (not the baseline) and stopped
+ * changing between two polls — i.e. the stream finished. Returns null when the
+ * task was stopped or paused meanwhile.
+ */
+async function waitBrainAnswer(tabId, baseline, task) {
+  const deadline = Date.now() + 120000;
+  let prevFp = null;
+  let stable = 0;
+  while (Date.now() < deadline) {
+    if (task.stopped || state.settings.paused) return null;
+    let snap;
+    try {
+      snap = await chatRead(tabId);
+    } catch (err) {
+      if (err && (err.code === 'BRAIN_GONE' || err.code === 'CONTENT_UNAVAILABLE')) throw err;
+      await sleep(900);
+      continue;
+    }
+    if (snap.fingerprint && snap.fingerprint !== baseline) {
+      if (snap.fingerprint === prevFp) stable += 1;
+      else {
+        stable = 0;
+        prevFp = snap.fingerprint;
+      }
+      if (stable >= 1 && snap.text) return snap;
+    }
+    await sleep(800);
+  }
+  throw new ToolError('BRAIN_TIMEOUT',
+    'Чат не ответил за 2 минуты. Откройте вкладку чата и проверьте, не ждёт ли он подтверждения.');
+}
+
+async function runPanelTaskLoop(task) {
+  await ensureChatContent(task.brainTabId);
+  await chrome.tabs.sendMessage(task.brainTabId, { type: 'CHAT_TAKEOVER', on: true })
+    .catch(() => {});
+
+  const tools = Object.keys(HANDLERS).map((name) => ({ name }));
+  let baseline = '';
+  try {
+    baseline = (await chatRead(task.brainTabId)).fingerprint || '';
+  } catch { /* fresh chat: nothing read yet */ }
+
+  await chatDeliver(task.brainTabId, { type: 'CHAT_TASK', text: task.text, tools });
+  taskEvent({ kind: 'user', text: task.text }, task);
+
+  for (let round = 1; round <= 20; round += 1) {
+    if (task.stopped || state.settings.paused) return;
+    task.round = round;
+    taskEvent({ kind: 'status', text: `Шаг ${round}: жду ответ чата…` }, task);
+
+    const answer = await waitBrainAnswer(task.brainTabId, baseline, task);
+    if (!answer || task.stopped) return;
+    baseline = answer.fingerprint;
+
+    if (!answer.calls || !answer.calls.length) {
+      taskEvent({ kind: 'assistant', text: answer.text || '(пустой ответ)' }, task);
+      return;
+    }
+    taskEvent({ kind: 'assistant', text: answer.text, calls: answer.calls.length }, task);
+
+    const results = [];
+    for (let i = 0; i < answer.calls.length; i += 1) {
+      if (task.stopped) return;
+      const call = answer.calls[i];
+      const callId = `${round}-${i}`;
+      const startedAt = Date.now();
+      taskEvent({ kind: 'tool_start', id: callId, name: call.tool, args: call.args }, task);
+      const toolArgs = { ...(call.args || {}) };
+      if (toolArgs.tabId == null) toolArgs.tabId = task.targetTabId;
+      try {
+        const result = await runTool(call.tool, toolArgs);
+        results.push({ tool: call.tool, ok: true, result });
+        taskEvent({ kind: 'tool_end', id: callId, name: call.tool, ok: true, ms: Date.now() - startedAt }, task);
+      } catch (err) {
+        const message = String((err && err.message) || err);
+        results.push({ tool: call.tool, ok: false, error: message });
+        taskEvent({ kind: 'tool_end', id: callId, name: call.tool, ok: false, ms: Date.now() - startedAt, error: message }, task);
+      }
+    }
+
+    if (task.stopped) return;
+    taskEvent({ kind: 'status', text: 'Возвращаю результат чату…' }, task);
+    await chatDeliver(task.brainTabId, { type: 'CHAT_RESULT', results });
+  }
+  throw new ToolError('TASK_TOO_LONG', 'Задача не завершилась за 20 шагов — остановлено.');
+}
+
+async function startPanelTask(msg) {
+  if (state.task && state.task.status === 'running') {
+    throw new ToolError('TASK_BUSY',
+      'Задача уже выполняется. Дождитесь конца или нажмите «Стоп».');
+  }
+  const text = String(msg.text || '').trim();
+  if (!text) throw new ToolError('EMPTY_TASK', 'Пустая задача — опишите, что сделать в браузере.');
+
+  const { brains, targets } = await listBrainTabs();
+  const wantedBrain = msg.brainTabId != null ? Number(msg.brainTabId) : null;
+  const brain = brains.find((b) => b.tabId === wantedBrain)
+    || brains.find((b) => b.active)
+    || brains[0];
+  if (!brain) {
+    throw new ToolError('NO_BRAIN',
+      'Нет открытого чата. Откройте вкладку ChatGPT, Claude, Gemini, OpenHands или другой ИИ-чат.');
+  }
+
+  let targetId = msg.targetTabId != null ? Number(msg.targetTabId) : null;
+  if (targetId == null) {
+    const active = targets.find((t) => t.active);
+    const recent = [...targets].sort((a, b) => b.lastAccessed - a.lastAccessed)[0];
+    targetId = (active || recent || {}).tabId ?? null;
+  }
+  if (targetId == null) {
+    throw new ToolError('NO_TARGET',
+      'Откройте обычную вкладку — ту, которой агент будет управлять.');
+  }
+  const target = targets.find((t) => t.tabId === targetId)
+    || (await chrome.tabs.get(targetId).catch(() => null));
+  if (!target) throw new ToolError('NO_TARGET', 'Вкладка-цель не найдена. Откройте её заново.');
+
+  const task = {
+    id: crypto.randomUUID(),
+    text,
+    status: 'running',
+    round: 0,
+    brainTabId: brain.tabId,
+    targetTabId: targetId,
+    startedAt: Date.now(),
+    stopped: false,
+    error: null,
+    log: [],
+    seq: 0
+  };
+  state.task = task;
+  pushState();
+  taskEvent({ kind: 'status', text: `Мозг: ${brain.title || brain.url}` });
+
+  runPanelTaskLoop(task).then(
+    () => {
+      if (task.status === 'running') {
+        task.status = task.stopped ? 'stopped' : (state.settings.paused ? 'paused' : 'done');
+      }
+      taskEvent({ kind: 'status', text: statusLabel(task.status) }, task);
+    },
+    (err) => {
+      if (task.status === 'running') {
+        task.status = task.stopped ? 'stopped' : 'error';
+        task.error = String((err && err.message) || err);
+      } else if (task.status !== 'stopped') {
+        task.error = String((err && err.message) || err);
+      }
+      taskEvent({ kind: 'error', text: task.error || String((err && err.message) || err) }, task);
+    }
+  ).finally(() => {
+    chrome.tabs.sendMessage(task.brainTabId, { type: 'CHAT_TAKEOVER', on: false }).catch(() => {});
+    pushState();
+  });
+
+  return publicTask();
+}
+
+function statusLabel(status) {
+  if (status === 'done') return 'Задача завершена.';
+  if (status === 'stopped') return 'Остановлено.';
+  if (status === 'paused') return 'Приостановлено (пауза).';
+  return 'Ошибка.';
+}
+
+function stopPanelTask() {
+  const task = state.task;
+  if (!task || task.status !== 'running') return false;
+  task.stopped = true;
+  task.status = 'stopped';
+  // A pending approval would hold the loop for two minutes after Stop.
+  for (const id of [...approvalResolvers.keys()]) resolveApproval(id, 'deny');
+  taskEvent({ kind: 'status', text: 'Остановлено.' });
+  return true;
+}
+
 /* ------------------------------------------------------------------- tools */
 
 const HANDLERS = {
@@ -1018,6 +1347,7 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    sendToTab(tab.id, 'OH_HIGHLIGHT', { ref: args.ref, selector: args.selector }).catch(() => {});
 
     if (await hasCdp()) {
       try {
@@ -1044,6 +1374,7 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    sendToTab(tab.id, 'OH_HIGHLIGHT', { ref: args.ref, selector: args.selector }).catch(() => {});
 
     if (await hasCdp()) {
       try {
@@ -1108,6 +1439,7 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    sendToTab(tab.id, 'OH_HIGHLIGHT', { ref: args.ref, selector: args.selector }).catch(() => {});
     const res = await sendToTab(tab.id, 'OH_HOVER', { ref: args.ref, selector: args.selector });
     return { ...res, tabId: tab.id };
   },
@@ -1350,6 +1682,7 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    sendToTab(tab.id, 'OH_HIGHLIGHT', { ref: args.ref, selector: args.selector }).catch(() => {});
     const res = await sendToTab(tab.id, 'OH_FORM_INPUT', {
       ref: args.ref,
       selector: args.selector,
@@ -1411,12 +1744,20 @@ const HANDLERS = {
       case 'scroll_to': {
         if (coord) {
           await ensureContent(tab);
-          const res = await sendToTab(tab.id, 'OH_CLICK_AT', { x: coord[0], y: coord[1], count: 0 });
+          const res = await sendToTab(tab.id, 'OH_SCROLL', { x: coord[0], y: coord[1] });
           if (!res || !res.ok) {
-            // count=0 means "locate only": fall back to a plain scrollIntoView via the element hit test
+            throw new ToolError('SCROLL_FAILED',
+              'Не удалось прокрутить к точке ' + coord[0] + ',' + coord[1] + ': ' +
+              String((res && res.error && res.error.message) || 'нет элемента в точке'));
           }
+          return { ok: true, ...res, tabId: tab.id };
         }
-        const res = await HANDLERS.scroll({ tabId: tab.id, to: 'top' });
+        const res = await HANDLERS.scroll({
+          tabId: tab.id,
+          ref: args.ref,
+          selector: args.selector,
+          to: args.to
+        });
         return { ok: true, ...res };
       }
 
@@ -1677,6 +2018,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: true, state: snapshot() });
       return;
     }
+    if (msg.type === 'task_tabs') {
+      listBrainTabs()
+        .then((res) => sendResponse({ ok: true, ...res }))
+        .catch((err) => sendResponse({ ok: false, error: String(err && err.message || err) }));
+      return true;
+    }
+    if (msg.type === 'task_start') {
+      startPanelTask(msg)
+        .then((task) => sendResponse({ ok: true, task }))
+        .catch((err) => sendResponse({
+          ok: false,
+          error: { code: (err && err.code) || 'TASK_FAILED', message: String((err && err.message) || err) }
+        }));
+      return true;
+    }
+    if (msg.type === 'task_stop') {
+      sendResponse({ ok: true, stopped: stopPanelTask() });
+      return;
+    }
     if (msg.type === 'bridge_tools') {
       // The chat panel needs the tool list to write the prompt. The bridge has
       // descriptions; without it the worker still knows every tool name, so the
@@ -1705,7 +2065,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     if (msg.type === 'set_settings') {
-      const patch = msg.settings || {};
+      const patch = msg.settings || msg.patch || {};
       state.settings = { ...state.settings, ...patch };
       await saveSettings();
       if ('bridgeUrl' in patch || 'token' in patch) {
@@ -1735,13 +2095,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 /* ------------------------------------------------------------------- boot */
 
-chrome.debugger.onDetach.addListener((source) => {
-  if (source && source.tabId != null) cdpSessions.delete(source.tabId);
-});
+// chrome.debugger only exists once the optional "debugger" permission is
+// granted — without the guard the whole service worker dies at startup and
+// the panel/widget go dead ("нет связи").
+if (chrome.debugger) {
+  chrome.debugger.onDetach.addListener((source) => {
+    if (source && source.tabId != null) cdpSessions.delete(source.tabId);
+  });
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   cdpSessions.delete(tabId);
   state.snapshots.delete(tabId);
+  const task = state.task;
+  if (task && task.status === 'running' &&
+      (tabId === task.brainTabId || tabId === task.targetTabId)) {
+    task.stopped = true;
+    task.status = 'error';
+    task.error = 'Вкладка закрылась во время задачи.';
+    const who = tabId === task.brainTabId ? 'Вкладка чата' : 'Вкладка цели';
+    taskEvent({ kind: 'error', text: who + ' закрылась — задача остановлена.' }, task);
+    taskEvent({ kind: 'status', text: 'Задача прервана.' }, task);
+  }
 });
 
 chrome.alarms.create('oh-keepalive', { periodInMinutes: 0.5 });
@@ -1756,7 +2131,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   for (const [tabId, at] of cdpSessions) {
     if (now - at > 120000) {
       cdpSessions.delete(tabId);
-      chrome.debugger.detach({ tabId }).catch(() => {});
+      if (chrome.debugger) chrome.debugger.detach({ tabId }).catch(() => {});
     }
   }
 });

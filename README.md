@@ -10,17 +10,19 @@ agent  →  Local Agent Protocol  →  transport  →  extension  →  Chrome  �
                                     (localhost / stdio)
 ```
 
-## Четыре способа подключить агента
+## Способы подключить агента
 
 | Способ | Кому | Как |
 | --- | --- | --- |
+| **Боковая панель** (как Claude in Chrome) | тем, кто просто хочет дать задачу | откройте панель, выберите «Мозг» (вкладка чата) и «Цель», напишите задачу — цикл идёт сам |
 | Плашка в чате | ChatGPT, Claude, Gemini, DeepSeek, Kimi, Qwen, Grok, Copilot, Arena, OpenHands, lovable, bolt, v0, replit | расширение читает `browser-tool` блоки из ответа и выполняет их само |
 | CLI | любому агенту с shell | `npx agent-browser status`, `... click --ref ref_12` |
 | SDK | своему коду | `new BrowserAgentClient().connect()` |
 | MCP | Claude Code, VS Code, Cursor | `npm run mcp`, конфиг пишет `npm run agent` |
 
-Ключи не нужны нигде. Расширение не содержит встроенной модели: оно исполняет
-действия, решение принимает ваш агент.
+Ключи не нужны нигде. Расширение не содержит встроенной модели: роль «мозга»
+играет любой открытый ИИ-чат — ChatGPT, Claude, Gemini, OpenHands, Arena и
+другие; расширение исполняет действия, решение принимает ваш агент.
 
 ## Установка
 
@@ -28,8 +30,10 @@ agent  →  Local Agent Protocol  →  transport  →  extension  →  Chrome  �
 
 1. Распакуйте `browser-agent-<version>.zip`.
 2. `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное» → папка `extension`.
-3. Откройте чат. Внизу справа плашка **Browser Agent**.
-   «нужно разрешение» → нажмите **Разрешить управление** (Chrome спросит один раз).
+3. Откройте чат — вкладка станет «мозгом». Нажмите на иконку расширения:
+   в **боковой панели** выберите «Мозг» и «Цель», опишите задачу и отправьте.
+   Внутри чата работает и плашка **Browser Agent**:
+   «нужно разрешение» → **Разрешить управление** (Chrome спросит один раз).
 
 Ни Node, ни сервера, ни токена — исполнение целиком внутри Chrome.
 
@@ -87,7 +91,7 @@ API — [API.md](API.md).
 ## Разработка
 
 ```bash
-npm test            # 160 тестов: worker, policy, content, extract, bridge, sdk, cli, native
+npm test            # worker, policy, content, chatpanel, contract, bridge, sdk, cli
 npm run typecheck   # каждый файл парсится, каждый относительный импорт резолвится
 npm run lint        # секреты, манифест, паритет контракта, байты .bat, docs, история
 npm run doctor      # живая проверка стека

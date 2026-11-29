@@ -326,3 +326,20 @@ test('OH_CLICK_AT refuses points with nothing under them', async () => {
   assert.equal(res.ok, false);
   assert.equal(res.error.code, 'NOT_FOUND');
 });
+
+test('OH_HIGHLIGHT outlines the target element like Claude in Chrome', async () => {
+  const { win, send } = loadPage(FORM_HTML);
+  const button = win.document.getElementById('go');
+
+  const res = await send({ type: 'OH_HIGHLIGHT', args: { ref: 'ref_missing' } });
+  // no such ref yet — the handler must answer, not hang
+  assert.equal(res.ok, false);
+
+  const res2 = await send({ type: 'OH_HIGHLIGHT', args: { selector: '#go' } });
+  assert.equal(res2.ok, true);
+  const box = win.document.getElementById('__oh_highlight');
+  assert.ok(box, 'the highlight box exists');
+  const rect = button.getBoundingClientRect();
+  assert.equal(box.style.left, Math.max(0, rect.left) + 'px');
+  assert.equal(box.style.opacity, '1');
+});

@@ -228,6 +228,47 @@
     if (host) host.style.display = 'none';
   }
 
+  /**
+   * Claude-in-Chrome style: a coral outline around the element the agent is
+   * about to touch, so the user sees what is happening before it happens.
+   */
+  var highlightTimer = null;
+  function highlightTarget(args) {
+    args = args || {};
+    var box = document.getElementById('__oh_highlight');
+    var rect = null;
+    if (args.ref != null || args.selector) {
+      var r = resolveTarget(args);
+      if (r.error || !r.el) return { ok: false };
+      ensureInView(r.el);
+      rect = r.el.getBoundingClientRect();
+    } else if (typeof args.x === 'number' && typeof args.y === 'number') {
+      var hit = document.elementFromPoint(args.x, args.y);
+      rect = hit && hit.getBoundingClientRect
+        ? hit.getBoundingClientRect()
+        : { left: args.x - 16, top: args.y - 16, width: 32, height: 32 };
+    }
+    if (!rect) return { ok: false };
+    if (!box) {
+      box = document.createElement('div');
+      box.id = '__oh_highlight';
+      box.style.cssText = 'all:initial;position:fixed;z-index:2147483646;pointer-events:none;' +
+        'border:2px solid #d97757;border-radius:8px;background:rgba(217,119,87,.12);' +
+        'box-shadow:0 0 0 3px rgba(217,119,87,.22);opacity:0;transition:opacity .18s ease-out;';
+      (document.body || document.documentElement).appendChild(box);
+    }
+    var top = Math.max(0, rect.top);
+    var left = Math.max(0, rect.left);
+    box.style.left = left + 'px';
+    box.style.top = top + 'px';
+    box.style.width = Math.max(12, rect.width) + 'px';
+    box.style.height = Math.max(12, rect.height) + 'px';
+    box.style.opacity = '1';
+    if (highlightTimer) clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(function () { box.style.opacity = '0'; }, 1100);
+    return { ok: true };
+  }
+
   function ripple(x, y) {
     var r = document.createElement('div');
     r.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:30px;height:30px;border-radius:50%;' +
@@ -416,6 +457,30 @@
         await sleep(60);
         return { ok: true, scrolledTo: 'element' };
       }
+      if (args.x != null && args.y != null) {
+        var px = Number(args.x);
+        var py = Number(args.y);
+        if (!isFinite(px) || !isFinite(py)) return fail('BAD_COORDINATE', 'Нужны числовые x и y.');
+        var vw = window.innerWidth;
+        var vh = window.innerHeight;
+        if (px >= 0 && px < vw && py >= 0 && py < vh) {
+          // похоже на координаты вьюпорта: доводим элемент в точке до вида
+          var hit = document.elementFromPoint(px, py);
+          if (hit) ensureInView(hit);
+        } else {
+          // координаты документа: центрируем точку в вьюпорте
+          window.scrollTo(Math.max(0, px - vw / 2), Math.max(0, py - vh / 2));
+        }
+        await sleep(120);
+        return {
+          ok: true,
+          scrolledTo: 'point',
+          scrollX: Math.round(window.scrollX),
+          scrollY: Math.round(window.scrollY),
+          docHeight: document.body ? document.body.scrollHeight : 0,
+          viewportHeight: vh
+        };
+      }
       if (args.to === 'top') window.scrollTo(0, 0);
       else if (args.to === 'bottom') window.scrollTo(0, document.body ? document.body.scrollHeight : 0);
       else window.scrollBy(Number(args.dx || 0), Number(args.dy || 600));
@@ -481,6 +546,10 @@
       if (args.show === false) hideCursor();
       else showCursor(Number(args.x || 0), Number(args.y || 0));
       return { ok: true };
+    },
+
+    OH_HIGHLIGHT: async function (args) {
+      return highlightTarget(args);
     },
 
     OH_HOVER_AT: async function (args) {

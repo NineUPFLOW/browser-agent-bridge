@@ -49,6 +49,7 @@ web page  ────────▶  content script  ────────�
 | `notifications` | ask for approval when the panel is closed | approval falls back to the panel only |
 | `sidePanel` | the settings UI | settings only via `chrome://extensions` options page |
 | `alarms` | keep the service worker awake and reconnect | worker sleeps, requests time out |
+| `offscreen` | sound notifications and GIF encoding outside any page | sounds and `record` GIF output are unavailable |
 | `debugger` (**обязательное**) | real mouse/keyboard events, full-page screenshots, file inputs | clicks/typing fall back to DOM events, `fullPage` screenshots fail |
 
 Host access is `<all_urls>` because the point is to work on whatever page you

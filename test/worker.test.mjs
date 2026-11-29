@@ -931,3 +931,47 @@ test('closing the brain tab during a task fails it with a clear error', async ()
   assert.equal(failed.status, 'error');
   assert.match(failed.log.map((e) => e.text || '').join('\n'), /закрылась/);
 });
+
+test('record runs its start/status/stop loop and refuses a one-frame gif', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto', policy: { record: 'allow' } } });
+
+  const status0 = await bridgeCall(worker.ws, 'record', { action: 'status' }, 'rec-status-0');
+  assert.equal(status0.ok, true);
+  assert.equal(status0.result.recording, false);
+
+  const bad = await bridgeCall(worker.ws, 'record', { action: 'dance' }, 'rec-bad');
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, 'BAD_ACTION');
+
+  const started = await bridgeCall(worker.ws, 'record', { action: 'start' }, 'rec-start');
+  assert.equal(started.ok, true);
+  assert.equal(started.result.recording, true);
+  assert.ok(started.result.frames >= 1, 'the first frame is captured immediately');
+
+  const status1 = await bridgeCall(worker.ws, 'record', { action: 'status' }, 'rec-status-1');
+  assert.equal(status1.result.recording, true);
+
+  const stop = await bridgeCall(worker.ws, 'record', { action: 'stop' }, 'rec-stop');
+  assert.equal(stop.ok, false);
+  assert.equal(stop.error.code, 'NO_FRAMES', 'a single frame is not a gif');
+
+  const status2 = await bridgeCall(worker.ws, 'record', { action: 'status' }, 'rec-status-2');
+  assert.equal(status2.result.recording, false, 'stop always ends the recording');
+});
+
+test('record asks the user even in auto mode — screen capture is sensitive', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const panel = attachPanel(worker);
+  const pending = bridgeCall(worker.ws, 'record', { action: 'start' }, 'rec-deny');
+
+  const approval = await waitFor(() => {
+    const state = panel.messages.filter((m) => m.type === 'state').at(-1);
+    return state && state.state.approvals.length ? state.state.approvals[0] : null;
+  });
+  assert.equal(approval.name, 'record');
+
+  panel.send({ type: 'approve', id: approval.id, decision: 'deny' });
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, 'DENIED');
+});

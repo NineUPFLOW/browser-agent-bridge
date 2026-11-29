@@ -14,9 +14,13 @@ client-facing surfaces.
 | actions | `click`, `type`, `press_key`, `select_option`, `hover`, `scroll`, `form_input`, `upload_file`, `computer`, `browser_batch` |
 | waiting | `wait_for` (`element`, `text`, `url`, `navigation`, `change`) |
 | system | `status`, `downloads`, `notify`, `resize_window`, `eval` |
+| recording | `record` (`start`, `stop`, `status`) — GIF-сессия действий в «Загрузки» |
 
-`read_page` modes: `compact` (default, interactive elements with refs),
-`full` (accessibility tree with roles and states), `markdown`.
+`read_page` narrowing: `filter: "interactive"` (buttons, links, fields only),
+`filter: "текст"` (lines containing the text plus their ancestors),
+`ref_id: "ref_N"` (subtree of an element; a heading expands to its section),
+`depth`, `format: "markdown"`. All tools accept `tabId` to target a specific
+tab instead of the active one.
 
 ## SDK
 

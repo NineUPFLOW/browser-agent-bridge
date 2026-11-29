@@ -11,6 +11,7 @@ const DEFAULTS = {
   paused: false,
   allowEval: true,
   badge: true,
+  sound: true,            // звуковые уведомления (offscreen-аудио)
   blockedHosts: [],       // e.g. ['bank.example.com']
   policy: {},             // tool or category -> 'allow' | 'ask' | 'deny'
   domainPolicy: {}        // hostname -> same table, wins over the global one
@@ -673,6 +674,7 @@ function requestApproval(name, args, tab) {
 
     chrome.action.setBadgeText({ text: '1' });
     Promise.resolve(chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' })).catch(() => {});
+    playSound('attention');
 
     if (panelPorts.size === 0) {
       Promise.resolve(chrome.notifications.create('oh-approval-' + id, {
@@ -720,6 +722,7 @@ function summarize(name, args) {
     case 'press_key': return 'Клавиша ' + (a.key || 'Enter');
     case 'select_option': return 'Выбор варианта ' + preview(a.value ?? a.label ?? '', 60);
     case 'tab_close': return 'Закрыть вкладку';
+    case 'record': return 'GIF-запись: ' + (a.action || '?');
     case 'download': return 'Скачивание файла';
     case 'computer': return 'computer: ' + (a.action || '?') + (a.coordinate ? ' ' + JSON.stringify(a.coordinate) : '');
     case 'browser_batch': return 'Пакет действий (' + (Array.isArray(a.actions) ? a.actions.length : 0) + ')';
@@ -738,7 +741,7 @@ function summarize(name, args) {
 /* ------------------------------------------------------------------ policy */
 
 // Categories exist so a policy can be written once for a class of actions.
-const DANGEROUS = new Set(['download', 'eval', 'javascript_tool', 'upload_file', 'notify']);
+const DANGEROUS = new Set(['download', 'eval', 'javascript_tool', 'upload_file', 'notify', 'record']);
 const CATEGORY = (name) => (DANGEROUS.has(name) ? 'dangerous' : 'normal');
 
 /**
@@ -786,6 +789,41 @@ async function withTabLock(tabId, fn) {
   }
 }
 
+/* ------------------------------------------------- GIF session recording */
+
+const gifRec = { active: false, frames: [], last: 0, startedAt: 0 };
+
+async function ensureOffscreen() {
+  if (!chrome.offscreen) throw new ToolError('NO_OFFSCREEN', 'Offscreen API недоступен в этом окружении.');
+  if (chrome.offscreen.hasDocument && !(await chrome.offscreen.hasDocument())) {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['AUDIO_PLAYBACK', 'WORKERS', 'BLOBS'],
+      justification: 'Звуковые уведомления и кодирование GIF записи сессии.'
+    });
+  }
+}
+
+function playSound(name) {
+  if (!state.settings.sound || !chrome.offscreen) return;
+  ensureOffscreen()
+    .then(() => chrome.runtime.sendMessage({ type: 'OH_OFFSCREEN', target: 'offscreen', kind: 'play-sound', name }))
+    .catch(() => {});
+}
+
+async function captureGifFrame(force) {
+  if (!gifRec.active && !force) return;
+  const now = Date.now();
+  if (!force && now - gifRec.last < 400) return;   // not faster than 2.5 fps
+  gifRec.last = now;
+  if (gifRec.frames.length >= 120) return;         // ~84s of recap at 700ms/frame
+  try {
+    const win = chrome.windows.getLastFocused ? await chrome.windows.getLastFocused({}) : null;
+    const url = await chrome.tabs.captureVisibleTab(win ? win.id : undefined, { format: 'jpeg', quality: 55 });
+    if (url) gifRec.frames.push(url);
+  } catch { /* chrome:// and friends cannot be captured */ }
+}
+
 /* ------------------------------------------------------------------ runner */
 
 async function runTool(name, args, requestId = '') {
@@ -819,6 +857,7 @@ async function runTool(name, args, requestId = '') {
     const result = READONLY.has(name)
       ? await handler(args)
       : await withTabLock(tab ? tab.id : null, () => handler(args));
+    if (gifRec.active) captureGifFrame();
     logActivity({
       name,
       ok: true,
@@ -838,6 +877,7 @@ async function runTool(name, args, requestId = '') {
     });
     if (tab && !QUIET_ERRORS.has(err && err.code)) {
       sendToTab(tab.id, 'OH_PILL', { state: 'error', text: errorText(err) }).catch(() => {});
+      playSound('attention');
     }
     throw err;
   } finally {
@@ -1301,6 +1341,43 @@ const HANDLERS = {
     return { tabId: fresh.id, url: fresh.url, title: fresh.title, status: fresh.status };
   },
 
+  async record(args) {
+    const action = String(args.action || '').toLowerCase();
+    if (action === 'start') {
+      gifRec.frames = [];
+      gifRec.last = 0;
+      gifRec.startedAt = Date.now();
+      gifRec.active = true;
+      await captureGifFrame(true);
+      return { ok: true, recording: true, frames: gifRec.frames.length };
+    }
+    if (action === 'stop') {
+      gifRec.active = false;
+      const frames = gifRec.frames.slice();
+      gifRec.frames = [];
+      if (frames.length < 2) {
+        throw new ToolError('NO_FRAMES', 'Для GIF нужно минимум два кадра — записывайте дольше или выполняйте больше действий.');
+      }
+      await ensureOffscreen();
+      const res = await chrome.runtime.sendMessage({
+        type: 'OH_OFFSCREEN',
+        target: 'offscreen',
+        kind: 'gif-encode',
+        frames,
+        delay: 700,
+        filename: args.filename ? String(args.filename) : undefined
+      }).catch(() => null);
+      if (!res || res.ok === false) {
+        throw new ToolError('GIF_FAILED', (res && res.error) || 'Не удалось закодировать GIF.');
+      }
+      return { ok: true, frames: frames.length, savedAs: res.savedAs, bytes: res.bytes, width: res.width, height: res.height };
+    }
+    if (action === 'status') {
+      return { ok: true, recording: gifRec.active, frames: gifRec.frames.length };
+    }
+    throw new ToolError('BAD_ACTION', 'record: action должен быть «start», «stop» или «status».');
+  },
+
   async read_page(args) {
     const tab = await getTab(args);
     assertActionable(tab);
@@ -1612,6 +1689,7 @@ const HANDLERS = {
       title: String(args.title || 'Агент'),
       message: String(args.message || '')
     });
+    playSound('done');
     return { ok: true };
   },
 

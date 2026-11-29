@@ -142,7 +142,7 @@ export const TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         tabId: tabProp,
-        filter: { type: 'string', enum: ['all', 'interactive'], description: '"interactive" — только кнопки, ссылки и поля.' },
+        filter: { type: 'string', description: '«interactive» — только кнопки, ссылки и поля; любое другое значение — текстовый фильтр: оставить только строки с этим текстом и их предков; «all» — всё дерево (по умолчанию).' },
         depth: { type: 'number', description: 'Максимальная глубина дерева (по умолчанию 15).' },
         ref_id: { type: ['string', 'number'], description: 'Читать только поддерево элемента с этой ссылкой.' },
         format: { type: 'string', enum: ['tree', 'markdown'], description: 'tree (по умолчанию) или markdown с таблицами и списками.' },
@@ -173,6 +173,18 @@ export const TOOL_DEFINITIONS = [
         limit: { type: 'number', description: 'Сколько вернуть (по умолчанию 20).' }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'record',
+    description: 'Запись сессии в GIF: «start» — начать запись (кадры видимой области после каждого действия агента), «stop» — остановить, закодировать и сохранить файл в «Загрузки», «status» — состояние записи. Запись экрана требует подтверждения пользователя.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'stop', 'status'], description: 'Что делать с записью.' },
+        filename: { type: 'string', description: 'Имя GIF-файла для stop (по умолчанию browser-agent-<дата>.gif).' }
+      },
+      required: ['action']
     }
   },
   {

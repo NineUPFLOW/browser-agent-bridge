@@ -58,7 +58,8 @@ checked.push('secrets');
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
 const KNOWN_PERMISSIONS = new Set([
   'tabs', 'tabGroups', 'scripting', 'storage', 'downloads', 'notifications',
-  'sidePanel', 'alarms', 'activeTab', 'webNavigation', 'cookies', 'debugger'
+  'sidePanel', 'alarms', 'activeTab', 'webNavigation', 'cookies', 'debugger',
+  'offscreen'
 ]);
 
 if (manifest.manifest_version !== 3) fail('manifest', 'must be Manifest V3');

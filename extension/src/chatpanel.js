@@ -16,6 +16,7 @@
   const host = document.createElement('div');
   host.setAttribute('data-browser-agent', 'panel');
   const shadow = host.attachShadow({ mode: 'open' });
+  const CH = window.BrowserAgentChips || null;
 
   shadow.innerHTML = `
     <style>
@@ -74,6 +75,7 @@
         <button id="hide">Свернуть</button>
         <div class="row"><label><input type="checkbox" id="auto" checked> автоматически: следить за чатом</label></div>
         <div class="row"><label><input type="checkbox" id="nomodals"> без подтверждений</label></div>
+        <div class="row"><label><input type="checkbox" id="chips" checked> сворачивать большие блоки</label></div>
         <div class="log" id="log"></div>
       </div>
     </div>
@@ -96,9 +98,16 @@
   let lastRun = null;
   let runs = 0;
   const autoKey = 'browserAgentAuto:' + location.host;
+  const chipsKey = 'browserAgentChips:' + location.host;
   try {
     const saved = localStorage.getItem(autoKey);
     if (saved === '0') $('auto').checked = false;
+  } catch { /* storage may be blocked on some sites */ }
+  try {
+    if (localStorage.getItem(chipsKey) === '0') {
+      $('chips').checked = false;
+      if (CH) CH.setEnabled(false, document);
+    }
   } catch { /* storage may be blocked on some sites */ }
 
   // The service worker can be restarted, and reloading the extension orphans
@@ -219,6 +228,34 @@
     logEl.scrollTop = logEl.scrollHeight;
   }
 
+  /* ------------------------------------------------- chip camouflage sweep */
+
+  // Huge protocol blocks (a 30k-char browser-result) are folded into one-line
+  // chips so the conversation stays readable — the text itself is untouched.
+  let chipSweepQueued = false;
+  let chipsFusedWarned = false;
+
+  function chipsSweep() {
+    if (!CH || !$('chips').checked) return;
+    try {
+      const res = CH.sweep(document);
+      if (res && res.fused && !chipsFusedWarned) {
+        chipsFusedWarned = true;
+        $('chips').checked = false;
+        log('сворачивание блоков остановлено: слишком много скрылось разом — всё развёрнуто', 'err');
+      }
+    } catch { /* cosmetic only — never break the loop */ }
+  }
+
+  function queueChips() {
+    if (chipSweepQueued) return;
+    chipSweepQueued = true;
+    const run = () => { chipSweepQueued = false; chipsSweep(); };
+    // rAF is paused in a hidden tab; the timer fallback keeps working (throttled).
+    if (document.hidden) setTimeout(run, 200);
+    else requestAnimationFrame(run);
+  }
+
   function callTool(name, args) {
     const requestId = crypto.randomUUID();
     return new Promise((resolve) => {
@@ -269,14 +306,36 @@
       return false;
     }
 
+    // A composer accepts only so much: some sites set textarea.maxLength, every
+    // site renders each line, and a 100k-char paste can freeze the page. Cut
+    // with head+tail and an honest marker — never lose the tail silently and
+    // never write past the field's own limit.
+    const limit = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && el.maxLength > 0
+      ? el.maxLength
+      : 0;
+    const out = P.truncateForSend(text, limit);
+    if (out.length !== text.length) {
+      log('вставлено не полностью: ' + out.length + ' из ' + text.length + ' символов (лимит поля ввода)', 'err');
+    }
+
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(el, text);
+      setter.call(el, out);
       el.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
       el.focus();
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+      el.textContent = out;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: out, inputType: 'insertText' }));
+      // Lexical/ProseMirror editors keep their own document and may ignore a
+      // programmatic textContent write — one execCommand insertText is the
+      // fallback their keymap does accept (a single call, not per line).
+      const got = (el.innerText || el.textContent || '').trim();
+      if (!got && out.trim()) {
+        try {
+          document.execCommand('insertText', false, out);
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, data: out, inputType: 'insertText' }));
+        } catch { /* editor refused both paths — the caller logs */ }
+      }
     }
     return true;
   }
@@ -313,6 +372,55 @@
     return pressEnter(inputBox());
   }
 
+  /* ------------------------------------------------- cover on the input */
+
+  // Adapted from Studio Agent's inputCover: while the agent owns the composer,
+  // a status layer sits over the field itself — the user sees what is happening
+  // and cannot click it half-way through an insert. The layer follows the box
+  // (repositioned on scroll/resize) and lifts the moment the work is done.
+  let coverEl = null;
+  let coverOn = false;
+
+  function placeCover() {
+    if (!coverOn || !coverEl) return;
+    const el = inputBox();
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    coverEl.style.left = Math.max(0, r.left - 4) + 'px';
+    coverEl.style.top = Math.max(0, r.top - 4) + 'px';
+    coverEl.style.width = Math.max(80, r.width + 8) + 'px';
+    coverEl.style.height = Math.max(28, r.height + 8) + 'px';
+  }
+
+  function inputCover(text) {
+    if (!text) {
+      if (coverOn) {
+        coverOn = false;
+        window.removeEventListener('scroll', placeCover, true);
+        window.removeEventListener('resize', placeCover);
+      }
+      if (coverEl) coverEl.style.display = 'none';
+      return;
+    }
+    const el = inputBox();
+    if (!el) return;
+    if (!coverEl) {
+      coverEl = document.createElement('div');
+      coverEl.setAttribute('data-browser-agent', 'cover');
+      coverEl.style.cssText = 'position:fixed;z-index:2147483647;display:flex;align-items:center;'
+        + 'justify-content:center;gap:8px;font:12px/1.4 -apple-system,"Segoe UI",Roboto,sans-serif;'
+        + 'color:#dbe6f5;background:rgba(15,22,33,.82);border:1px solid #2b3a52;border-radius:10px;'
+        + 'pointer-events:auto;cursor:progress;user-select:none';
+      document.documentElement.appendChild(coverEl);
+    }
+    coverEl.textContent = '⏳ ' + text;
+    coverEl.style.display = 'flex';
+    coverOn = true;
+    placeCover();
+    window.addEventListener('scroll', placeCover, true);
+    window.addEventListener('resize', placeCover);
+  }
+
   /* ---------------------------------------------------------------- flow */
 
   async function run(watched) {
@@ -326,6 +434,7 @@
     busy = true;
     dotEl.className = 'dot busy';
     $('run').disabled = true;
+    inputCover('выполняю ' + calls.length + ' команд(ы)…');
 
     const results = [];
     for (let i = 0; i < calls.length; i += 1) {
@@ -346,12 +455,15 @@
     runs += 1;
     // Long chats forget the protocol; restate it every few rounds.
     const payload = P.formatResult(results, { remind: runs % 6 === 0 });
+    inputCover('вставляю результат…');
     const placed = putIntoChat(payload);
     if (placed && $('auto').checked) {
       pressSend();
     } else if (placed) {
       log('результат в поле ввода — отправьте вручную или включите авто-отправку');
     }
+    inputCover(null);
+    queueChips();
 
     applyState({ ready, cdp });
     busy = false;
@@ -381,10 +493,16 @@
 
   async function deliver(text) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (putIntoChat(text)) {
-        await new Promise((r) => setTimeout(r, 140));
-        pressSend();
-        return true;
+      inputCover('вставляю результат…');
+      try {
+        if (putIntoChat(text)) {
+          await new Promise((r) => setTimeout(r, 140));
+          pressSend();
+          queueChips();
+          return true;
+        }
+      } finally {
+        inputCover(null);
       }
       await new Promise((r) => setTimeout(r, 350));
     }
@@ -512,7 +630,21 @@
     stateEl.textContent = $('auto').checked ? 'слежу за чатом' : 'авто выключено';
   });
 
-  setInterval(() => { tick().catch(() => {}); }, 1200);
+  $('chips').addEventListener('change', () => {
+    try { localStorage.setItem(chipsKey, $('chips').checked ? '1' : '0'); } catch { /* ignore */ }
+    chipsFusedWarned = false;
+    if (CH) CH.setEnabled($('chips').checked, document);
+    log($('chips').checked ? 'большие блоки снова сворачиваются' : 'все блоки развёрнуты');
+    if ($('chips').checked) queueChips();
+  });
+
+  // The chat rewrites its DOM constantly — fold new blocks as they appear.
+  try {
+    const chipObserver = new MutationObserver(() => queueChips());
+    chipObserver.observe(document.documentElement, { childList: true, subtree: true });
+  } catch { /* MutationObserver is everywhere in practice */ }
+
+  setInterval(() => { tick().catch(() => {}); chipsSweep(); }, 1200);
 
   async function toolList() {
     try {

@@ -366,9 +366,85 @@
     if (json.length <= max) return value;
     const text = typeof value === 'string' ? value
       : (value && typeof value.text === 'string' ? value.text : json);
-    const shown = text.slice(0, max);
+    // Head AND tail, not the head alone: the tail of a read_page carries the
+    // page's end matter and its last refs — the old slice(0, max) dropped
+    // exactly what the model would cite next. The marker names the gap so the
+    // model narrows its next query instead of re-running the same call blind.
+    const budget = Math.max(400, max - 160);
+    const head = Math.floor(budget * 0.7);
+    const tail = budget - head;
+    const gap = text.length - head - tail;
+    const shown = text.slice(0, head)
+      + '\n…[середина опущена: ' + gap + ' из ' + text.length + ' символов]…\n'
+      + text.slice(text.length - tail);
     return { truncated: true, shown: shown.length, total: text.length, text: shown,
       hint: 'обрезано: сузь запрос (read_page filter/ref_id, find, get_page_text)' };
+  }
+
+  // A chat composer accepts only so much: some sites set textarea.maxLength,
+  // every site renders each line, and a 100k-char paste can freeze the page
+  // outright. The limit is enforced on the way IN (chatpanel putIntoChat),
+  // keeping head and tail with an honest marker in between — adapted from
+  // Studio Agent's truncateForSend (85/15 split, 1200-line cap).
+  const SEND_MAX_CHARS = 100000;
+  const SEND_MAX_LINES = 1200;
+
+  function truncateForSend(text, limit) {
+    const src = String(text == null ? '' : text);
+    const cap = limit && limit > 0 ? limit : SEND_MAX_CHARS;
+    const maxChars = Math.max(2000, Math.min(cap, SEND_MAX_CHARS));
+    const marker = (what) => '\n\n[…Browser Agent: часть текста не влезла в поле ввода (' + what
+      + '). Не повторяй команды — работай с началом и концом.]…\n\n';
+    let out = src;
+    const lines = out.split('\n');
+    if (lines.length > SEND_MAX_LINES) {
+      const keep = Math.floor(SEND_MAX_LINES * 0.85);
+      const tail = SEND_MAX_LINES - keep;
+      out = lines.slice(0, keep).join('\n')
+        + marker((lines.length - SEND_MAX_LINES) + ' из ' + lines.length + ' строк')
+        + lines.slice(lines.length - tail).join('\n');
+    }
+    if (out.length > maxChars) {
+      const budget = maxChars - 220;
+      const head = Math.floor(budget * 0.85);
+      const tail = budget - head;
+      out = out.slice(0, head)
+        + marker((out.length - budget) + ' из ' + out.length + ' символов')
+        + out.slice(out.length - tail);
+    }
+    return out;
+  }
+
+  /* ------------------------------------------- protocol blocks (for chips) */
+
+  // The chat panel folds OUR protocol blocks into compact chips so a 30k-char
+  // browser-result does not eat the screen (adapted from Studio Agent's chip
+  // camouflage and from ChatFold's one-line fold). A rendered code block is
+  // ours when its language label or its first line says so; a generic
+  // package.json or API sample in the model's answer must never be folded as
+  // if it were tool output.
+  function isProtocolBlock(body, lang) {
+    return !!protocolKind(body, lang);
+  }
+
+  /** The protocol kind of a block body: 'browser-tool' / 'browser-result' / ''. */
+  function protocolKind(body, lang) {
+    const l = String(lang || '').toLowerCase().trim();
+    if (/^browser-(tool|tools|result)$/.test(l)) return l === 'browser-tools' ? 'browser-tool' : l;
+    const first = String(body || '').split('\n').slice(0, 2).join(' ').trim();
+    const m = /^browser-(tool|tools|result)\b/i.exec(first);
+    return m ? (m[1].toLowerCase() === 'tools' ? 'browser-tool' : 'browser-' + m[1].toLowerCase()) : '';
+  }
+
+  /** Is this rendered code block one of ours (browser-tool / browser-result)? */
+  function protocolPreKind(pre) {
+    if (!pre || !pre.querySelector) return '';
+    const body = codeOf(pre);
+    return protocolKind(body, languageOf(pre, body));
+  }
+
+  function isProtocolPre(pre) {
+    return !!protocolPreKind(pre);
   }
 
   /** Errors arrive as strings, Errors, or {code, message} objects — never as "[object Object]". */
@@ -391,7 +467,8 @@
 
   function formatResult(results, opts) {
     const list = results || [];
-    const each = Math.max(1500, Math.min(RESULT_MAX, Math.floor(TOTAL_MAX / Math.max(1, list.length))));
+    const baseEach = Math.floor(TOTAL_MAX / Math.max(1, list.length));
+    const each = Math.max(1500, Math.min(RESULT_MAX, baseEach));
     const lines = ['```browser-result'];
     for (const item of list) {
       const payload = {
@@ -402,7 +479,7 @@
         payload.error = errorText(item.error).slice(0, 400);
         const code = errorCode(item.error);
         if (code) payload.code = code;
-      } else payload.result = clampResult(item.result, each);
+      } else payload.result = clampResult(item.result, (item.result && typeof item.result.dataUrl === 'string') ? Math.max(baseEach, 20000) : each);
       lines.push(JSON.stringify(payload));
     }
     lines.push('```');
@@ -451,6 +528,11 @@
     protocolPrompt,
     formatResult,
     clampResult,
+    truncateForSend,
+    isProtocolBlock,
+    isProtocolPre,
+    protocolKind,
+    protocolPreKind,
     errorText,
     fingerprint
   };

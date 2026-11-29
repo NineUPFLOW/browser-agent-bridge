@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Browser Agent — браузер из любого чата",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "description": "Управление браузером из любого ИИ-чата. Только расширение: без сервера, токена и установок.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -65,6 +65,7 @@
       ],
       "js": [
         "src/parse-tools.js",
+        "src/chips.js",
         "src/chatpanel.js"
       ],
       "run_at": "document_idle"

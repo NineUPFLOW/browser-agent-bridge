@@ -151,7 +151,12 @@ function createChromeMock(overrides = {}) {
         }
         return Promise.reject(new Error('no tab'));
       },
-      create: async ({ url }) => ({ ...TAB, id: 8, url }),
+      create: async (opts) => {
+        calls.push({ api: 'tabs.create', opts });
+        return { ...TAB, id: 8, url: opts.url, splitViewId: opts.splitWithTabId != null ? 5 : -1 };
+      },
+      createSplit: async (ids) => { calls.push({ api: 'tabs.createSplit', ids }); return 5; },
+      unsplit: async (id) => { calls.push({ api: 'tabs.unsplit', id }); },
       update: async (id, props) => { calls.push({ api: 'tabs.update', id, props }); return { ...TAB, ...props }; },
       remove: async (id) => { calls.push({ api: 'tabs.remove', id }); },
       goBack: async (id) => { calls.push({ api: 'tabs.goBack', id }); },
@@ -1063,4 +1068,17 @@ test('record stop saves the gif through the service worker downloads', async () 
   assert.ok(dl, 'the gif must be saved through chrome.downloads in the worker');
   assert.match(dl.opts.url, /^data:image\/gif/, 'the offscreen document hands the gif over as a data URL');
   assert.equal(stop.result.downloadId, 42);
+});
+
+test('tab_open with split:true opens the tab in native parallel view', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const result = await bridgeCall(worker.ws, 'tab_open', { url: 'https://example.com/', split: true, wait: 'none' }, 'split-1');
+
+  assert.equal(result.ok, true);
+  assert.equal(result.result.split, true);
+  assert.equal(result.result.splitViewId, 5);
+  assert.equal(result.result.besideTabId, TAB.id, 'the new tab must split with the current one');
+
+  const created = worker.calls.find((c) => c.api === 'tabs.create' && c.opts && c.opts.splitWithTabId === TAB.id);
+  assert.ok(created, 'chrome.tabs.create must be called with splitWithTabId');
 });

@@ -267,5 +267,10 @@ test('a screenshot base64 never floods the chat envelope', () => {
   const out = P.clampResult(shot, 12000);
   assert.ok(out.dataUrl.length < 100, 'the blob is replaced by a marker');
   assert.match(out.dataUrl, /base64 опущён/);
+
+  // A small capture travels intact — the agent must see the page with its eyes.
+  const small = { tabId: 1, url: 'https://x', dataUrl: 'data:image/png;base64,' + 'B'.repeat(4000) };
+  const kept = P.clampResult(small, 12000);
+  assert.equal(kept.dataUrl, small.dataUrl, 'a small screenshot must pass through unchanged');
   assert.equal(out.url, 'https://x', 'metadata survives');
 });

@@ -60,6 +60,8 @@ export const TOOL_DEFINITIONS = [
         active: { type: 'boolean', description: 'Сделать активной (по умолчанию да).' },
         wait: { type: 'string', enum: ['load', 'none'] },
         window: { type: 'boolean', description: 'Параллельный просмотр: окно с чатом прижимается влево, рабочая вкладка открывается в правой половине экрана.' },
+        split: { type: 'boolean', description: 'Штатный параллельный просмотр Chrome (Split View API, Chrome 155+): вкладка открывается рядом с текущей в одном окне.' },
+        withTabId: { type: 'number', description: 'С какой вкладкой показать параллельно (по умолчанию — с активной).' },
         width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию ~половина текущего).' },
         height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }
@@ -85,6 +87,8 @@ export const TOOL_DEFINITIONS = [
         active: { type: 'boolean', description: 'Сделать вкладку активной (по умолчанию да).' },
         wait: { type: 'string', enum: ['load', 'none'], description: 'Ждать загрузки (по умолчанию load).' },
         window: { type: 'boolean', description: 'Параллельный просмотр: окно с чатом прижимается в левую половину экрана, рабочая вкладка открывается в правой — обе видны одновременно.' },
+        split: { type: 'boolean', description: 'Штатный параллельный просмотр Chrome (Split View API, Chrome 155+): вкладка открывается рядом с текущей в одном окне. Если API нет — откат на window.' },
+        withTabId: { type: 'number', description: 'С какой вкладкой показать параллельно (по умолчанию — с активной).' },
         width: { type: 'number', description: 'Ширина параллельного окна (по умолчанию — правая половина).' },
         height: { type: 'number', description: 'Высота параллельного окна (по умолчанию как у текущего).' }
       }

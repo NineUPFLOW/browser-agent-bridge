@@ -1280,6 +1280,32 @@ const HANDLERS = {
 
   async tab_open(args) {
     const url = args.url ? normalizeUrl(args.url) : 'chrome://newtab/';
+    if (args.split) {
+      // Native Chrome parallel view (Tabs Split View API, Chrome 155+): the new
+      // tab opens side by side with the current one inside the same window.
+      const supportsSplit = typeof chrome.tabs.createSplit === 'function';
+      const [cur] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (supportsSplit && cur) {
+        const created = await chrome.tabs.create({
+          url,
+          active: args.active !== false,
+          splitWithTabId: args.withTabId != null ? Number(args.withTabId) : cur.id
+        });
+        if (args.wait !== 'none' && args.url) await waitForComplete(created.id, args.timeoutMs ?? 30000);
+        const fresh = await chrome.tabs.get(created.id).catch(() => created);
+        return {
+          tabId: fresh.id,
+          url: fresh.url,
+          title: fresh.title,
+          split: true,
+          splitViewId: created.splitViewId != null ? created.splitViewId : null,
+          besideTabId: args.withTabId != null ? Number(args.withTabId) : cur.id
+        };
+      }
+      const note = 'Параллельный просмотр требует Chrome 155+ (Tabs Split View API) — открыто отдельным окном.';
+      const opened = await HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs, window: true, width: args.width, height: args.height });
+      return Object.assign({}, opened, { split: false, note });
+    }
     if (args.window) {
       if (!chrome.windows || !chrome.windows.create) {
         throw new ToolError('NO_WINDOW_API', 'chrome.windows недоступен — параллельное окно создать нельзя.');
@@ -1812,7 +1838,7 @@ const HANDLERS = {
   },
 
   async tabs_create(args) {
-    return HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs, window: args.window, width: args.width, height: args.height });
+    return HANDLERS.tab_open({ url: args.url, active: args.active, wait: args.wait, timeoutMs: args.timeoutMs, window: args.window, split: args.split, withTabId: args.withTabId, width: args.width, height: args.height });
   },
 
   async tabs_close(args) {

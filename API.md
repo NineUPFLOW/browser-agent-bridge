@@ -8,7 +8,7 @@ client-facing surfaces.
 
 | Group | Tools |
 | --- | --- |
-| tabs | `tabs_context`, `tabs_list`, `tab_open` (`window: true` — параллельное окно), `tab_close`, `tab_activate`, `tab_group` |
+| tabs | `tabs_context`, `tabs_list`, `tab_open` (`split: true` — параллельный просмотр с текущей вкладкой, `window: true` — параллельное окно), `tab_close`, `tab_activate`, `tab_group` |
 | navigation | `navigate` (also `back`, `forward`, `reload`) |
 | reading | `read_page`, `get_page_text`, `find`, `page_diff`, `read_console_messages`, `read_network_requests`, `screenshot`, `zoom` |
 | actions | `click`, `type`, `press_key`, `select_option`, `hover`, `scroll`, `form_input`, `upload_file`, `computer`, `browser_batch` |

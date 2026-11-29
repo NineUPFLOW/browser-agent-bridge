@@ -350,13 +350,17 @@
   /** Shorten a result to `max` chars of JSON while keeping it valid JSON. */
   function clampResult(result, max) {
     let value = result === undefined ? null : result;
-    // A screenshot is a base64 blob: it never fits the chat envelope. Ship the
-    // metadata and the size instead of 500k of alphabet soup.
+    // A screenshot is a base64 blob. Small ones travel intact (the agent must
+    // see the page); only blobs that would not fit the chat envelope are
+    // replaced by a marker that names the reason and the way out.
     if (value && typeof value === 'object' && typeof value.dataUrl === 'string' && value.dataUrl.length > 500) {
-      value = Object.assign({}, value, {
-        dataUrl: '[base64 опущён: ' + value.dataUrl.length + ' символов]',
-        hint: 'Изображение не влезает в конверт чата; сохраните его через мост или панель расширения.'
-      });
+      const budget = Math.max(2000, (max || TOTAL_MAX) - 1200);
+      if (value.dataUrl.length > budget) {
+        value = Object.assign({}, value, {
+          dataUrl: '[base64 опущён: ' + value.dataUrl.length + ' символов]',
+          hint: 'Снимок не влез в конверт чата (' + value.dataUrl.length + ' символов при бюджете ' + budget + ') — уменьшите scale или region.'
+        });
+      }
     }
     const json = JSON.stringify(value);
     if (json.length <= max) return value;

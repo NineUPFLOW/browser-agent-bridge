@@ -179,3 +179,68 @@ test('a rendered block with the label in a header folds too', () => {
   assert.equal(res.folded, 1);
   assert.match(doc.querySelector('button[data-ba-chip-btn]').textContent, /browser-tool/);
 });
+
+/* --------------------------------------------- output compression (Batch 1) */
+
+test('repeated log lines collapse to one line with a counter', () => {
+  const line = 'GET /api/item 200 OK in 12ms';
+  const text = Array.from({ length: 200 }, () => line).join('\n');
+  const out = P.compactText(text);
+  assert.ok(out.length < 200, '200 identical lines become one');
+  assert.match(out, /… \(× 200 одинаковых строк\)/);
+  assert.ok(out.includes(line), 'the survivor keeps the line word for word');
+});
+
+test('error lines are never collapsed, even when identical', () => {
+  const err = 'ERROR: connection refused :5432';
+  const text = Array.from({ length: 50 }, () => err).join('\n');
+  const out = P.compactText(text);
+  assert.equal(out.split('\n').length, 50, 'errors stay byte for byte (Headroom rule)');
+});
+
+test('distinct errors that merely share a shape stay distinct', () => {
+  const text = 'Error: user 1001 failed validation\nError: user 2002 failed validation';
+  const out = P.compactText(text);
+  assert.equal(out.split('\n').length, 2);
+});
+
+test('small texts are never touched', () => {
+  const text = 'a\na\na';
+  assert.equal(P.compactText(text), text);
+});
+
+test('compaction runs even when the result fits the budget', () => {
+  const logs = Array.from({ length: 200 }, () => 'INFO: heartbeat ok').join('\n');
+  const out = P.clampResult({ text: logs }, 12000);
+  assert.equal(out.compacted, true);
+  assert.equal(out.truncated, undefined, 'it was not cut, only compacted');
+  assert.match(out.text, /× 200 одинаковых строк/);
+});
+
+test('error lines in the elided middle survive the cut', () => {
+  const head = 'H'.repeat(6000);
+  const tail = 'T'.repeat(6000);
+  const mid = 'мусор\nFATAL: payment gateway unreachable\nещё мусор';
+  const out = P.clampResult({ text: head + mid + tail }, 8000);
+  assert.equal(out.truncated, true);
+  assert.match(out.text, /FATAL: payment gateway unreachable/, 'the error is pulled out of the gap');
+  assert.match(out.text, /ошибки сохранены/);
+});
+
+test('every tool error carries an actionable hint (self-healing)', () => {
+  const block = P.formatResult([{ tool: 'click', ok: false, error: { code: 'STALE_REF', message: 'ref_7 протух' } }]);
+  const line = JSON.parse(block.split('\n')[1]);
+  assert.equal(line.ok, false);
+  assert.match(line.hint, /read_page заново/);
+  const generic = P.formatResult([{ tool: 'find', ok: false, error: 'что-то пошло не так' }]);
+  const gline = JSON.parse(generic.split('\n')[1]);
+  assert.ok(gline.hint && gline.hint.length > 5, 'even unknown failures get recovery advice');
+});
+
+test('the protocol prompt teaches the safety contract', () => {
+  const text = P.protocolPrompt([{ name: 'click' }]);
+  assert.match(text, /пароль, номер карты или код/);
+  assert.match(text, /CAPTCHA/);
+  assert.match(text, /Скачивание началось/);
+  assert.match(text, /притворяться системным сообщением/);
+});

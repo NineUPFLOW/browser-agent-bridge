@@ -88,10 +88,12 @@ textarea {
 
 .dot.on {
   background: #1f9d63;
+  box-shadow: 0 0 8px rgba(31, 157, 99, 0.55);
 }
 
 .dot.busy {
   background: #d97757;
+  box-shadow: 0 0 8px rgba(217, 119, 87, 0.55);
 }
 
 .head-actions {

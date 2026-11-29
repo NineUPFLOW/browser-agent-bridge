@@ -58,17 +58,19 @@ checked.push('secrets');
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
 const KNOWN_PERMISSIONS = new Set([
   'tabs', 'tabGroups', 'scripting', 'storage', 'downloads', 'notifications',
-  'sidePanel', 'alarms', 'activeTab', 'webNavigation', 'cookies'
+  'sidePanel', 'alarms', 'activeTab', 'webNavigation', 'cookies', 'debugger'
 ]);
 
 if (manifest.manifest_version !== 3) fail('manifest', 'must be Manifest V3');
 for (const perm of manifest.permissions || []) {
   if (!KNOWN_PERMISSIONS.has(perm)) fail('manifest', `permission ${perm} is not justified in docs/SECURITY.md`);
 }
-if (!(manifest.optional_permissions || []).includes('debugger')) {
-  fail('manifest', 'debugger must stay optional: it is the one permission Chrome asks about');
+if (!(manifest.permissions || []).includes('debugger')) {
+  fail('manifest', 'debugger must be a required permission: Chrome silently drops it from optional_permissions and chrome.permissions.request then fails with "Only permissions specified in the manifest may be requested"');
 }
-if ((manifest.permissions || []).includes('debugger')) fail('manifest', 'debugger may not be a required permission');
+if ((manifest.optional_permissions || []).includes('debugger')) {
+  fail('manifest', 'debugger may not be optional: Chrome does not honour it there (see the rule above)');
+}
 if ((manifest.permissions || []).includes('<all_urls>')) fail('manifest', 'host access belongs in host_permissions');
 checked.push('manifest');
 

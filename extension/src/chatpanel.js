@@ -28,8 +28,8 @@
       }
       .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #131c2a; }
       .dot { width: 8px; height: 8px; border-radius: 50%; background: #f87171; flex: 0 0 auto; }
-      .dot.on { background: #34d399; }
-      .dot.busy { background: #fbbf24; }
+      .dot.on { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
+      .dot.busy { background: #fbbf24; box-shadow: 0 0 8px rgba(251, 191, 36, 0.7); }
       .title { font-weight: 600; font-size: 13px; }
       .state { margin-left: auto; font-size: 11.5px; color: #8b9bb4; }
       .body { padding: 10px 12px 12px; }

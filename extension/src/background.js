@@ -2095,9 +2095,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 /* ------------------------------------------------------------------- boot */
 
-// chrome.debugger only exists once the optional "debugger" permission is
-// granted — without the guard the whole service worker dies at startup and
-// the panel/widget go dead ("нет связи").
+// chrome.debugger needs the "debugger" permission (required in the manifest —
+// Chrome does not honour it in optional_permissions: it is dropped silently
+// and chrome.permissions.request later fails with "Only permissions specified
+// in the manifest may be requested"). The guard still matters where the
+// namespace is absent (mocks, restricted contexts): without it the whole
+// service worker dies at startup and the panel/widget go dead.
 if (chrome.debugger) {
   chrome.debugger.onDetach.addListener((source) => {
     if (source && source.tabId != null) cdpSessions.delete(source.tabId);

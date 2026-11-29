@@ -49,7 +49,7 @@ web page  ────────▶  content script  ────────�
 | `notifications` | ask for approval when the panel is closed | approval falls back to the panel only |
 | `sidePanel` | the settings UI | settings only via `chrome://extensions` options page |
 | `alarms` | keep the service worker awake and reconnect | worker sleeps, requests time out |
-| `debugger` (**optional**) | real mouse/keyboard events, full-page screenshots, file inputs | clicks/typing fall back to DOM events, `fullPage` screenshots fail |
+| `debugger` (**обязательное**) | real mouse/keyboard events, full-page screenshots, file inputs | clicks/typing fall back to DOM events, `fullPage` screenshots fail |
 
 Host access is `<all_urls>` because the point is to work on whatever page you
 are looking at. Narrow it in `manifest.json` if you want a fixed allowlist.

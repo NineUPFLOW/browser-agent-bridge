@@ -47,11 +47,38 @@
     return out;
   }
 
+  /** Slice the JSON value that starts at `start`, brace-matched and string-aware. */
+  function balancedJson(text, start) {
+    const open = text[start];
+    const close = open === '[' ? ']' : '}';
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i += 1) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === open) depth += 1;
+      else if (ch === close) {
+        depth -= 1;
+        if (depth === 0) return text.slice(start, i + 1);
+      }
+    }
+    return '';
+  }
+
   function fromText(text) {
     const out = [];
     const body = String(text || '');
+    const consumed = [];
 
     for (const block of body.matchAll(FENCE)) {
+      consumed.push([block.index, block.index + block[0].length]);
       const lang = (block[1] || '').toLowerCase();
       const inner = block[2].trim();
       if (!inner) continue;
@@ -68,10 +95,65 @@
     }
 
     for (const block of body.matchAll(TAG)) {
+      consumed.push([block.index, block.index + block[0].length]);
       const call = normalizeCall((() => {
         try { return JSON.parse(block[1]); } catch { return null; }
       })());
       if (call) out.push(call);
+    }
+
+    // Last resort: some chats render code without <pre> (so the fence is gone)
+    // and some models skip the fence entirely. A naked {"tool":…} object
+    // outside any fence is still a call — but the acceptance is stricter than
+    // inside a fence: the JSON must parse and look like a call (tool plus
+    // optional args, no result shape), or it is prose and stays prose.
+    const looksLikeCall = (item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      if ('ok' in item) return false; // an echoed browser-result, not a call
+      if (typeof item.tool !== 'string' && typeof item.name !== 'string') return false;
+      return 'args' in item || Object.keys(item).length === 1;
+    };
+    const inside = (i) => consumed.some(([a, b]) => i >= a && i < b);
+    for (const hit of body.matchAll(/"tool"\s*:/g)) {
+      if (inside(hit.index)) continue;
+      // Nearest enclosing { or [ before the key that parses as JSON with a
+      // call in it; if the nearest brace belongs to prose or to a wrapper
+      // object, keep walking back (bounded). When the call-object sits in an
+      // array literal, the whole array runs — not just this one entry.
+      for (let s = hit.index - 1, tries = 0; s >= 0 && tries < 8; s -= 1) {
+        if (body[s] !== '{' && body[s] !== '[') continue;
+        tries += 1;
+        const json = balancedJson(body, s);
+        if (!json) continue;
+        let value;
+        try { value = JSON.parse(json); } catch { continue; }
+        let usedStart = s;
+        let usedJson = json;
+        if (!Array.isArray(value) && body[s] === '{') {
+          let a = s;
+          while (a > 0 && /\s/.test(body[a - 1])) a -= 1;
+          if (body[a - 1] === '[') {
+            try {
+              const arrJson = balancedJson(body, a - 1);
+              const arr = JSON.parse(arrJson);
+              if (Array.isArray(arr)) { value = arr; usedStart = a - 1; usedJson = arrJson; }
+            } catch { /* the [ belongs to prose — keep the object */ }
+          }
+        }
+        const list = Array.isArray(value) ? value : [value];
+        let any = false;
+        for (const item of list) {
+          if (!looksLikeCall(item)) continue;
+          const call = normalizeCall(item);
+          if (call) { out.push(call); any = true; }
+        }
+        if (any || Array.isArray(value)) {
+          // Remember the JSON that ran, so later "tool" hits inside it are
+          // not executed a second time.
+          consumed.push([usedStart, usedStart + usedJson.length]);
+          break;
+        }
+      }
     }
 
     return out;

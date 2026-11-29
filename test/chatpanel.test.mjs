@@ -73,6 +73,35 @@ test('another language is never executed even if it mentions a tool', () => {
   );
 });
 
+/* Some chats render code without <pre> at all (the fence never reaches the
+ * text) and some models skip the fence entirely — a naked {"tool":…} object
+ * is still a call, but only outside fences, only when it parses, and never
+ * when it looks like an echoed browser-result. */
+test('a naked tool object with no fence at all is a call', () => {
+  const calls = P.extractToolCalls('Сейчас открою:\n{"tool": "navigate", "args": {"url": "https://a"}}\nГотово.');
+  assert.deepEqual(plain(calls), [{ tool: 'navigate', args: { url: 'https://a' } }]);
+});
+
+test('a naked array of calls runs every entry', () => {
+  const calls = P.extractToolCalls('[{"tool":"tabs_list","args":{}},{"tool":"read_page","args":{}}]');
+  assert.deepEqual(plain(calls.map((c) => c.tool)), ['tabs_list', 'read_page']);
+});
+
+test('prose that only mentions a tool key is not a call', () => {
+  assert.deepEqual(plain(P.extractToolCalls('Поле называется "tool": так пишет модель.')), []);
+  assert.deepEqual(plain(P.extractToolCalls('{"hello": "world", "tool": "mention"} and more text')), []);
+});
+
+test('ordinary fenced JSON does not block a naked call in the same answer', () => {
+  const calls = P.extractToolCalls('```json\n{"hello":"world"}\n```\n{"tool":"status","args":{}}');
+  assert.deepEqual(plain(calls), [{ tool: 'status', args: {} }]);
+});
+
+test('an echoed browser-result is not executed again', () => {
+  const echo = '{"tool":"click","ok":true,"result":{"ok":true}}';
+  assert.deepEqual(plain(P.extractToolCalls('Держи результат:\n' + echo)), []);
+});
+
 test('Gemini-style rendered block: no language chip, header «Фрагмент кода»', () => {
   const el = fromDom(`<div data-message-author-role="assistant"><div class="markdown">
     <p>Открываю.</p>

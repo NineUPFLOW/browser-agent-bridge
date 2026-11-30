@@ -1237,3 +1237,60 @@ test('memory rejects oversized values', async () => {
   const bad = await bridgeCall(worker.ws, 'memory_set', { key: 'big', value: 'x'.repeat(4001) }, 'mem-b1');
   assert.equal(bad.ok, false);
 });
+
+/* --------------------------------------- workflow recording (2.7) */
+
+test('workflow record captures actions and saves them as a workflow', async () => {
+  const settings = { mode: 'auto', policy: { notify: 'allow' } };
+  const session = {};
+  const worker = await bootedWorker({ settings, session });
+
+  const started = await bridgeCall(worker.ws, 'workflow_record', { action: 'start', name: 'обход' }, 'wr-1');
+  assert.equal(started.ok, true);
+  assert.equal(started.result.recording, true);
+
+  await bridgeCall(worker.ws, 'status', {}, 'wr-2');
+  await bridgeCall(worker.ws, 'notify', { message: 'шаг один' }, 'wr-3');
+  await bridgeCall(worker.ws, 'notify', { message: 'шаг два' }, 'wr-4');
+
+  const stopped = await bridgeCall(worker.ws, 'workflow_record', { action: 'stop' }, 'wr-5');
+  assert.equal(stopped.result.steps, 2, 'actions are captured, status is not');
+
+  const saved = await bridgeCall(worker.ws, 'workflow_record', { action: 'save', name: 'обход' }, 'wr-6');
+  assert.equal(saved.ok, true);
+  assert.equal(saved.result.steps, 2);
+
+  const listed = await bridgeCall(worker.ws, 'workflow_list', {}, 'wr-7');
+  assert.equal(listed.result.workflows.length, 1);
+  assert.equal(listed.result.workflows[0].name, 'обход');
+
+  const before = worker.calls.filter((c) => c.api === 'notifications.create').length;
+  const ran = await bridgeCall(worker.ws, 'workflow_run', { name: 'обход' }, 'wr-8');
+  assert.equal(ran.ok, true);
+  const after = worker.calls.filter((c) => c.api === 'notifications.create').length;
+  assert.equal(after - before, 2, 'the replay runs both captured steps');
+});
+
+test('the recording survives a service worker restart', async () => {
+  const settings = { mode: 'auto', policy: { notify: 'allow' } };
+  const session = {};
+  const a = await bootedWorker({ settings, session });
+  await bridgeCall(a.ws, 'workflow_record', { action: 'start', name: 'живая' }, 'wr-s1');
+  await bridgeCall(a.ws, 'notify', { message: 'шаг' }, 'wr-s2');
+
+  const b = await bootedWorker({ settings, session }); // worker "restarted", same session
+  const status = await bridgeCall(b.ws, 'workflow_record', { action: 'status' }, 'wr-s3');
+  assert.equal(status.result.recording, true, 'the recorder keeps running across restarts');
+  assert.equal(status.result.steps, 1, 'the captured step is not lost');
+  const discarded = await bridgeCall(b.ws, 'workflow_record', { action: 'discard' }, 'wr-s4');
+  assert.equal(discarded.ok, true);
+});
+
+test('a recorded workflow cannot contain meta tools', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const bad = await bridgeCall(worker.ws, 'workflow_save', {
+    name: 'мусор',
+    steps: [{ tool: 'workflow_record', args: { action: 'start' } }]
+  }, 'wr-m1');
+  assert.equal(bad.ok, false);
+});

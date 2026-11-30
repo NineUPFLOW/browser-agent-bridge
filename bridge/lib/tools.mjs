@@ -610,6 +610,18 @@ export const TOOL_DEFINITIONS = [
       properties: { key: { type: 'string', description: 'Ключ записи. Пусто — очистить всё.' } },
       additionalProperties: false
     }
+  },
+  {
+    name: 'workflow_record',
+    description: 'Запись workflow «с натуры»: start — начало записи (осмысленные действия становятся шагами; чтение и статусы не записываются), stop — остановить, save — сохранить как workflow, status — состояние, discard — выкинуть запись. Переживает перезапуск service worker.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'stop', 'save', 'status', 'discard'], description: 'Что сделать с записью.' },
+        name: { type: 'string', description: 'Имя workflow (для start и save).' }
+      },
+      required: ['action']
+    }
   }
 ];
 

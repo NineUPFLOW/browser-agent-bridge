@@ -812,6 +812,59 @@ async function restoreGifRec() {
 
 const gifRecReady = restoreGifRec();
 
+/* --------------------------------------------- workflow recording (2.7) */
+
+// Record → replay, the Automa/headless-recorder pattern: while recording runs,
+// every meaningful tool call becomes a workflow step. Read-only noise (reads,
+// status, waits) is not captured — a workflow is an action script, not a log.
+// The buffer lives in session storage so a service-worker nap does not lose it.
+const wfRec = { active: false, name: '', steps: [], overflow: false };
+const wfRecState = { replaying: 0 };
+const WF_REC_KEY = 'ba_wf_rec';
+const WF_REC_MAX = 50;
+const WF_SKIP_CAPTURE = new Set([
+  'status', 'wait_for', 'read_page', 'get_page_text', 'find', 'screenshot',
+  'tabs_list', 'tabs_context', 'downloads', 'page_logs', 'read_console_messages',
+  'read_network_requests', 'browser_batch', 'zoom',
+  'workflow_save', 'workflow_run', 'workflow_list', 'workflow_delete', 'workflow_record',
+  'schedule_add', 'schedule_list', 'schedule_remove',
+  'memory_set', 'memory_get', 'memory_clear', 'record'
+]);
+
+async function persistWfRec() {
+  try {
+    if (chrome.storage.session) {
+      await chrome.storage.session.set({ [WF_REC_KEY]: { ...wfRec } });
+    }
+  } catch { /* quota or absent */ }
+}
+
+async function restoreWfRec() {
+  try {
+    if (!chrome.storage.session) return;
+    const got = await chrome.storage.session.get(WF_REC_KEY);
+    const saved = got && got[WF_REC_KEY];
+    if (saved && saved.active) Object.assign(wfRec, saved);
+  } catch { /* ignore */ }
+}
+
+const wfRecReady = restoreWfRec();
+
+function wfRecCapture(name, args) {
+  if (!wfRec.active || wfRecState.replaying > 0) return;
+  if (WF_SKIP_CAPTURE.has(name)) return;
+  if (wfRec.steps.length >= WF_REC_MAX) {
+    if (!wfRec.overflow) {
+      wfRec.overflow = true;
+      wfRec.active = false;
+      persistWfRec();
+    }
+    return;
+  }
+  wfRec.steps.push({ tool: name, args: JSON.parse(JSON.stringify(args || {})) });
+  persistWfRec();
+}
+
 async function ensureOffscreen() {
   if (!chrome.offscreen) throw new ToolError('NO_OFFSCREEN', 'Offscreen API недоступен в этом окружении.');
   if (chrome.offscreen.hasDocument && !(await chrome.offscreen.hasDocument())) {
@@ -853,6 +906,11 @@ async function captureGifFrame(force, windowId) {
 
 /* ------------------------------------------------------------------ runner */
 
+// Nested runTool calls (workflow_run, scheduled runs) must not re-take the
+// 'global' lock the outer call already holds — that deadlocks. A nested call
+// with no tab skips the lock: its steps are already strictly sequential.
+let runToolDepth = 0;
+
 async function runTool(name, args, requestId = '') {
   const handler = HANDLERS[name];
   if (!handler) throw new ToolError('UNKNOWN_TOOL', `Неизвестный инструмент: ${name}`);
@@ -861,11 +919,13 @@ async function runTool(name, args, requestId = '') {
     throw new ToolError('PAUSED', 'Агент остановлен пользователем. Нажмите «Продолжить» в панели расширения.');
   }
 
+  const nested = runToolDepth > 0;
   const started = Date.now();
   state.activeTools++;
   pushState();
 
   let tab = null;
+  runToolDepth += 1;
   try {
     if (!READONLY.has(name)) {
       try { tab = await getTab(args); } catch { tab = null; }
@@ -883,8 +943,11 @@ async function runTool(name, args, requestId = '') {
     }
     const result = READONLY.has(name)
       ? await handler(args)
-      : await withTabLock(tab ? tab.id : null, () => handler(args));
+      : nested
+        ? await handler(args) // nested steps (workflow replay, schedules) are already sequential
+        : await withTabLock(tab ? tab.id : null, () => handler(args));
     if (gifRec.active) captureGifFrame(false, tab ? tab.windowId : undefined);
+    wfRecCapture(name, args);
     logActivity({
       name,
       ok: true,
@@ -908,6 +971,7 @@ async function runTool(name, args, requestId = '') {
     }
     throw err;
   } finally {
+    runToolDepth -= 1;
     state.activeTools--;
     pushState();
     if (state.lastTabId != null && state.settings.badge) {
@@ -1248,7 +1312,7 @@ function stopPanelTask() {
 // unattended, so steps the policy would ask about are SKIPPED with a note
 // instead of waiting for a click that never comes — approvals are the user's.
 const SCHED_PREFIX = 'ba-sched:';
-const RECURSION_TOOLS = new Set(['workflow_run', 'schedule_add', 'schedule_remove', 'schedule_list']);
+const RECURSION_TOOLS = new Set(['workflow_run', 'workflow_record', 'schedule_add', 'schedule_remove', 'schedule_list']);
 
 async function wfLoad() {
   const got = await chrome.storage.local.get('ba_workflows');
@@ -2305,13 +2369,18 @@ const HANDLERS = {
     if (!wf) throw new ToolError('NOT_FOUND', 'Workflow «' + name + '» не найден. См. workflow_list.');
     const started = Date.now();
     const results = [];
-    for (const step of wf.steps) {
-      try {
-        await runTool(step.tool, step.args);
-        results.push({ tool: step.tool, ok: true });
-      } catch (err) {
-        results.push({ tool: step.tool, ok: false, error: String((err && err.message) || err).slice(0, 160) });
+    wfRecState.replaying += 1;
+    try {
+      for (const step of wf.steps) {
+        try {
+          await runTool(step.tool, step.args);
+          results.push({ tool: step.tool, ok: true });
+        } catch (err) {
+          results.push({ tool: step.tool, ok: false, error: String((err && err.message) || err).slice(0, 160) });
+        }
       }
+    } finally {
+      wfRecState.replaying -= 1;
     }
     return { ok: true, name, ms: Date.now() - started, steps: results };
   },
@@ -2323,6 +2392,55 @@ const HANDLERS = {
     delete map[name];
     await wfSave(map);
     return { ok: true, name, deleted: true };
+  },
+
+  async workflow_record(args) {
+    await wfRecReady.catch(() => {});
+    const action = String(args.action || 'status');
+    if (action === 'start') {
+      if (wfRec.active) {
+        throw new ToolError('ALREADY', 'Запись уже идёт (' + (wfRec.name || 'без имени') + '). Сначала stop или save.');
+      }
+      wfRec.active = true;
+      wfRec.name = args.name ? String(args.name).trim().slice(0, 64) : '';
+      wfRec.steps = [];
+      wfRec.overflow = false;
+      await persistWfRec();
+      return { ok: true, recording: true, name: wfRec.name, hint: 'Действия записываются. Чтение/статусы не попадают в шаги.' };
+    }
+    if (action === 'stop') {
+      wfRec.active = false;
+      await persistWfRec();
+      return { ok: true, recording: false, name: wfRec.name, steps: wfRec.steps.length, overflow: wfRec.overflow };
+    }
+    if (action === 'save') {
+      wfRec.active = false;
+      const name = String(args.name || wfRec.name || '').trim();
+      if (!name) throw new ToolError('BAD_NAME', 'Укажи name — под каким именем сохранить workflow.');
+      if (!wfRec.steps.length) throw new ToolError('EMPTY', 'Нет записанных шагов: сначала сделайте действия под записью.');
+      const steps = validateSteps(wfRec.steps);
+      const map = await wfLoad();
+      map[name] = { steps, savedAt: Date.now() };
+      await wfSave(map);
+      wfRec.name = name;
+      await persistWfRec();
+      return { ok: true, saved: true, name, steps: steps.length };
+    }
+    if (action === 'discard') {
+      wfRec.active = false;
+      wfRec.name = '';
+      wfRec.steps = [];
+      wfRec.overflow = false;
+      await persistWfRec();
+      return { ok: true, discarded: true };
+    }
+    return {
+      ok: true,
+      recording: wfRec.active,
+      name: wfRec.name,
+      steps: wfRec.steps.length,
+      overflow: wfRec.overflow
+    };
   },
 
   async schedule_add(args) {

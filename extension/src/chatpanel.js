@@ -503,10 +503,28 @@
 
     runs += 1;
     // Long chats forget the protocol; restate it every few rounds.
+    // Vision («агент должен видеть глазами»): screenshots go out as attached
+    // files on image-capable chats; the text says which message carries them.
+    const shots = results
+      .filter((r) => r.ok !== false && r.result && typeof r.result.dataUrl === 'string' && /^data:image\//.test(r.result.dataUrl))
+      .slice(0, 2);
+    const canSee = shots.length > 0 && P.supportsVision(location.host);
     const payload = P.formatResult(results, { remind: runs % 6 === 0 })
-      + (guardNote ? '\n' + guardNote : '');
+      + (guardNote ? '\n' + guardNote : '')
+      + (shots.length
+        ? (canSee
+          ? '\n[Изображения (' + shots.length + ' шт.) приложены к ЭТОМУ сообщению файлами — смотри их, а не текстом.]'
+          : '\n[Этот чат не принимает изображения файлами — работай по тексту результата; не вызывай screenshot ради просмотра.]')
+        : '');
     inputCover('вставляю результат…');
     const placed = putIntoChat(payload);
+    if (placed && canSee) {
+      const files = shots
+        .map((r, i) => P.fileFromImage(r.result.dataUrl, 'screenshot-' + Date.now() + '-' + (i + 1) + '.png'))
+        .filter(Boolean);
+      const attached = P.attachFiles(files, { doc: document, win: window, composer: inputBox() });
+      if (!attached.ok) log('не прикрепились изображения: ' + attached.reason, 'err');
+    }
     if (placed && $('auto').checked) {
       pressSend();
     } else if (placed) {

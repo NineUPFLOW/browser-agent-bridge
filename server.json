@@ -1,6 +1,6 @@
 {
   "name": "browser-agent-bridge",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "Chrome MV3 расширение + локальный WebSocket-мост: агент (Claude Code, Codex, OpenCode, кастомные клиенты) управляет вашим Chrome через браузер-инструменты. Контракт браузера-инструмента, параллельный просмотр, workflow и расписания.",
   "homepage": "https://github.com/dmitryhits/browser-agent-bridge",
   "keywords": [
@@ -15,7 +15,7 @@
   ],
   "capabilities": {
     "tools": {
-      "count": 47,
+      "count": 48,
       "groups": [
         "tabs and split view",
         "page read (read_page with refs, find, get_page_text, screenshot)",

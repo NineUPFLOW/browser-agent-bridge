@@ -47,6 +47,9 @@ jsdom-тесты), а не скопировано.
 | Automa / headless-recorder / Claude-in-Chrome | `workflow_save/run/list/delete` — цепочки шагов с политикой на каждом шаге, без рекурсии | `background.js` | worker |
 | Claude-in-Chrome | `schedule_add/list/remove` — расписания на chrome.alarms; без пользователя шаги «ask» пропускаются с пометкой; итог — уведомление | `background.js` | worker |
 | roblox-studio-agent «project memory» | `memory_set/get/clear` — заметки между сессиями (до 4000 символов) | `background.js` | worker |
+| Automa / headless-recorder | `workflow_record` — запись workflow «с натуры», переживает рестарт worker | `background.js` | worker |
+| roblox-studio-agent image pipeline | vision-конвейер: скриншоты файлами в чат (DataTransfer/paste), «картинка в ЭТОМ сообщении» | `parse-tools.js` + `chatpanel.js` | chatpanel-compact |
+| Claude in Chrome injection probes | `injectionScan`: prompt injection в данных страницы помечается `suspicious` | `parse-tools.js` | chatpanel-compact |
 | chrome-devtools-mcp | профиль репозитория: `server.json`, `skills/browser-agent/SKILL.md`, `llms.txt` | корень/каталог skills | — |
 | BrowserMCP cdp-policy | своя политика поверх любых требований агента (лежит в `docs/SECURITY.md`, политика расширения) | политика `decide()` | worker |
 | voyager declarative | правило «нечестные ключи не объявлять» — в правилах site-специфики (план 2.7) | docs/USAGE.md | — |

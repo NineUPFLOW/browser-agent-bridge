@@ -112,9 +112,12 @@ CLI (npm run cli -- …) или MCP (npm run agent).
 | Действия | `click`, `type`, `press_key`, `select_option`, `form_input`, `hover`, `scroll`, `upload_file`, `computer` |
 | Навигация и вкладки | `navigate` (адрес или `"back"` / `"forward"`), `tabs_list`, `tabs_create`, `tabs_select`, `tabs_close`, `tabs_context` |
 | Ожидание | `wait_for` (элемент / текст / адрес / загрузка / изменение) |
-| Зрение | `screenshot`, `zoom`, `resize_window` |
+| Зрение | `screenshot` (прикрепляется картинкой в чат), `zoom`, `resize_window` |
 | Отладка | `read_console_messages`, `read_network_requests`, `downloads` |
-| Прочее | `browser_batch` (пакет действий), `eval` / `javascript_tool` (только с подтверждением) |
+| Workflow | `workflow_save/run/list/delete`, `workflow_record` (запись цепочки «с натуры») |
+| Расписания | `schedule_add/list/remove` — регулярный запуск без пользователя |
+| Память | `memory_set/get/clear` — заметки между сессиями |
+| Прочее | `browser_batch` (пакет действий), `record` (GIF), `notify`, `eval` / `javascript_tool` (только с подтверждением) |
 
 Полный список со схемами — [`bridge/lib/tools.mjs`](bridge/lib/tools.mjs)
 (он же `GET /v1/tools`), протокол — [PROTOCOL.md](PROTOCOL.md), клиентский API — [API.md](API.md).

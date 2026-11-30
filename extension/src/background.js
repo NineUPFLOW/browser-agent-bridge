@@ -1439,6 +1439,27 @@ const HANDLERS = {
             splitWithTabId: beside
           });
         } catch (err) {
+          // The chat already sits in a parallel view: keep the user's layout and
+          // load the page into the pane beside it instead of a hidden new tab.
+          const besideTab = await chrome.tabs.get(beside).catch(() => null);
+          const companion = besideTab && besideTab.splitViewId > -1
+            ? (await chrome.tabs.query({ windowId: besideTab.windowId }))
+              .find((t) => t.splitViewId === besideTab.splitViewId && t.id !== beside)
+            : null;
+          if (companion) {
+            await chrome.tabs.update(companion.id, { url, active: true });
+            if (args.wait !== 'none' && args.url) await waitForComplete(companion.id, args.timeoutMs ?? 30000);
+            const fresh = await chrome.tabs.get(companion.id).catch(() => companion);
+            return {
+              tabId: fresh.id,
+              url: fresh.url,
+              title: fresh.title,
+              split: true,
+              reused: true,
+              splitViewId: besideTab.splitViewId,
+              besideTabId: beside
+            };
+          }
           // Chrome refuses to split a tab that is already in a split view («Tab
           // ID … is already in a split view») or an incompatible companion
           // (pinned, other group). The work still needs a tab: open it plainly
@@ -1761,6 +1782,11 @@ const HANDLERS = {
     const tab = await getTab(args);
     assertActionable(tab);
     await ensureContent(tab);
+    // Like Claude in Chrome's computer.type: no target means "type where the
+    // focus is" (after a click on the field), and nothing gets cleared then.
+    if (args.ref == null && !args.selector) {
+      args = { ...args, selector: ':focus', clear: args.clear === true };
+    }
     sendToTab(tab.id, 'OH_HIGHLIGHT', { ref: args.ref, selector: args.selector }).catch(() => {});
 
     if (await hasCdp()) {
@@ -2558,6 +2584,58 @@ const HANDLERS = {
   },
 };
 
+/* --------------------------------------------- chat tab → its work tab */
+
+// Like Claude in Chrome: the chat is the conversation, the page lives beside it.
+// A call from a chat page without a tabId never acts on the chat itself — it
+// goes to that chat's work tab, and a new tab opens in parallel view next to
+// the chat so the user watches both.
+const workTabs = new Map(); // chat tabId -> work tabId
+
+// Tools that take no page, or whose tabId names the tab to act ON (select/close).
+const TAB_FREE = /^(tabs?_|status$|downloads$|workflow|schedule|memory|notify|record$|gif)/;
+
+async function workTabOf(chatTabId) {
+  const known = workTabs.get(chatTabId);
+  if (known != null && known !== chatTabId && (await chrome.tabs.get(known).catch(() => null))) return known;
+  workTabs.delete(chatTabId);
+  // After a worker restart the map is empty: the pane beside the chat is the work tab.
+  const chat = await chrome.tabs.get(chatTabId).catch(() => null);
+  if (chat && chat.splitViewId > -1) {
+    const pair = (await chrome.tabs.query({ windowId: chat.windowId }))
+      .find((t) => t.splitViewId === chat.splitViewId && t.id !== chatTabId);
+    if (pair) {
+      workTabs.set(chatTabId, pair.id);
+      return pair.id;
+    }
+  }
+  return null;
+}
+
+async function runChatTool(name, args, chatTabId) {
+  if (chatTabId == null) return runTool(name, args);
+  const call = { ...args };
+  if (name === 'tabs_create' || name === 'tab_open') {
+    if (call.split === undefined && !call.window) call.split = true;
+    if (call.split && call.withTabId == null) call.withTabId = chatTabId;
+  } else if (call.tabId == null && !TAB_FREE.test(name)) {
+    const work = await workTabOf(chatTabId);
+    if (work != null) call.tabId = work;
+    else if (name === 'navigate' && call.url && !/^(back|forward)$/i.test(call.url)) {
+      // The first page of a task: open it beside the chat, never in place of it.
+      return runChatTool('tabs_create', { url: call.url, wait: call.wait, timeoutMs: call.timeoutMs }, chatTabId);
+    } else {
+      throw new ToolError('NO_WORK_TAB',
+        'Рабочей вкладки ещё нет. Сначала открой страницу: tabs_create {"url": "…"} — она откроется рядом с чатом.');
+    }
+  }
+  const result = await runTool(name, call);
+  const opened = (name === 'tabs_create' || name === 'tab_open' || name === 'tabs_select')
+    ? Number((result && result.tabId) ?? call.tabId) : NaN;
+  if (Number.isFinite(opened) && opened !== chatTabId) workTabs.set(chatTabId, opened);
+  return result;
+}
+
 /* ------------------------------------------------------------------- panel */
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -2569,7 +2647,8 @@ chrome.runtime.onConnect.addListener((port) => {
     if (!msg) return;
     try {
       if (msg.type === 'run_tool') {
-        const result = await runTool(msg.name, msg.args || {});
+        const chatTabId = port.sender && port.sender.tab ? port.sender.tab.id : null;
+        const result = await runChatTool(msg.name, msg.args || {}, chatTabId);
         port.postMessage({ type: 'tool_result', requestId: msg.requestId, ok: true, result });
       } else if (msg.type === 'approve') {
         const ok = resolveApproval(msg.id, msg.decision);
@@ -2721,6 +2800,7 @@ if (chrome.debugger) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  workTabs.delete(tabId);
   cdpSessions.delete(tabId);
   state.snapshots.delete(tabId);
   const task = state.task;

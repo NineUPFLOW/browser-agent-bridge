@@ -155,7 +155,7 @@
     if (busy) {
       const last = task.log && task.log[task.log.length - 1];
       const label = last && last.kind === 'tool_start'
-        ? 'выполняю: ' + last.tool
+        ? stepLabel(last.name || last.tool)
         : (last && last.kind === 'assistant' ? 'думаю…' : 'выполняю задачу…');
       setStatus(label, 'busy');
       st.className = 'dot busy';
@@ -260,7 +260,13 @@
     if (host.scrollHeight - host.scrollTop - host.clientHeight < 80) nearBottom = true;
 
     for (let i = transcriptRendered; i < log.length; i += 1) {
-      host.appendChild(entryNode(log[i]));
+      const node = entryNode(log[i]);
+      // Строка «думаю» одна и всегда последняя; шаг заменяет свой «выполняю».
+      for (const old of host.querySelectorAll('.thinking')) old.remove();
+      if (!node) continue;
+      const prev = node.id && document.getElementById(node.id);
+      if (prev) prev.replaceWith(node);
+      else host.appendChild(node);
     }
     transcriptRendered = Math.max(transcriptRendered, log.length);
 
@@ -269,44 +275,87 @@
     }
   }
 
+  // Человеческие подписи шагов — как «Navigated», «Clicked» в Claude in Chrome.
+  const STEP = {
+    read_page: ['Читаю страницу', 'M4 5h16M4 10h16M4 15h10'],
+    get_page_text: ['Читаю текст', 'M4 5h16M4 10h16M4 15h10'],
+    find: ['Ищу на странице', 'M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zM20 20l-4-4'],
+    navigate: ['Перехожу', 'M5 12h14M13 6l6 6-6 6'],
+    tabs_create: ['Открываю вкладку', 'M12 5v14M5 12h14'],
+    tab_open: ['Открываю вкладку', 'M12 5v14M5 12h14'],
+    tabs_select: ['Переключаю вкладку', 'M4 7h16M4 17h16'],
+    tabs_close: ['Закрываю вкладку', 'M6 6l12 12M18 6L6 18'],
+    click: ['Нажимаю', 'M9 9l10 4-4 2-2 4z'],
+    computer: ['Действую мышью', 'M9 9l10 4-4 2-2 4z'],
+    type: ['Ввожу текст', 'M4 7V5h16v2M12 5v14M9 19h6'],
+    form_input: ['Заполняю поле', 'M4 7V5h16v2M12 5v14M9 19h6'],
+    press_key: ['Нажимаю клавишу', 'M3 7h18v10H3zM7 11h1M11 11h1M15 11h2M8 14h8'],
+    scroll: ['Листаю', 'M12 5v14M7 14l5 5 5-5'],
+    screenshot: ['Делаю снимок', 'M4 8h3l2-3h6l2 3h3v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+    zoom: ['Приближаю', 'M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zM20 20l-4-4M11 8v6M8 11h6'],
+    wait_for: ['Жду', 'M12 7v5l3 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z'],
+    hover: ['Навожу курсор', 'M9 9l10 4-4 2-2 4z']
+  };
+  const DEFAULT_PATH = 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z';
+  function stepLabel(name) {
+    return STEP[name] ? STEP[name][0] : (name ? String(name) : 'Выполняю');
+  }
+
+  // Ответ чата без служебных блоков вызовов: их показывают строки шагов.
+  function proseOf(text) {
+    return String(text || '')
+      .replace(/```[\w-]*\s*\n[\s\S]*?```/g, (block) => (/"tool"\s*:/.test(block) ? '' : block))
+      .replace(/<browser-tool>[\s\S]*?<\/browser-tool>/g, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function stepNode(e, state) {
+    const name = e.name || e.tool;
+    const el = document.createElement('div');
+    el.className = 'step ' + state;
+    el.id = 'tc-' + e.id;
+    el.innerHTML = '<span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path></path></svg></span>'
+      + '<span class="label"></span><span class="detail"></span><span class="ms"></span>';
+    el.querySelector('path').setAttribute('d', STEP[name] ? STEP[name][1] : DEFAULT_PATH);
+    el.querySelector('.label').textContent = stepLabel(name);
+    return el;
+  }
+
   function entryNode(e) {
     if (e.kind === 'user') {
       return msgNode('user', 'Задача', e.text);
     }
     if (e.kind === 'assistant') {
-      return msgNode('assistant', 'Чат', e.text);
+      const prose = proseOf(e.text);
+      if (!prose) return null; // ответ из одних вызовов — его покажут шаги
+      return msgNode('assistant', 'Чат', prose);
     }
     if (e.kind === 'error') {
       return msgNode('error', 'Ошибка', e.text);
     }
     if (e.kind === 'status') {
       const el = document.createElement('div');
-      el.className = 'sys';
-      el.textContent = e.text;
+      // «Шаг N: жду ответ чата…» — живая строка «думаю», а не лента статусов.
+      const live = /жду|возвращаю/i.test(e.text || '');
+      el.className = live ? 'sys thinking' : 'sys';
+      el.textContent = /жду/i.test(e.text || '') ? 'Думаю…' : e.text;
       return el;
     }
     if (e.kind === 'tool_start') {
-      const el = document.createElement('div');
-      el.className = 'tool-chip run';
-      el.id = 'tc-' + e.id;
-      el.innerHTML =
-        '<span class="glyph">⚙</span><span class="name"></span>' +
-        '<span class="args"></span><span class="spin"></span>';
-      el.querySelector('.name').textContent = e.tool;
-      el.querySelector('.args').textContent = shortArgs(e.args);
+      const el = stepNode(e, 'run');
+      el.querySelector('.detail').textContent = argsText(e.args);
       return el;
     }
     if (e.kind === 'tool_end') {
-      const el = document.createElement('div');
-      el.className = 'tool-chip ' + (e.ok ? 'ok' : 'fail');
-      el.id = 'tc-' + e.id;
-      const glyph = e.ok ? '✓' : '✕';
-      const dur = e.durationMs ? ' · ' + Math.round(e.durationMs) + ' мс' : '';
-      el.innerHTML =
-        '<span class="glyph"></span><span class="name"></span><span class="ms"></span>';
-      el.querySelector('.glyph').textContent = glyph;
-      el.querySelector('.name').textContent = e.tool;
-      el.querySelector('.ms').textContent = dur + (e.ok ? '' : ' · ' + String(e.error || 'ошибка'));
+      const el = stepNode(e, e.ok ? 'ok' : 'fail');
+      const prev = document.getElementById('tc-' + e.id);
+      el.querySelector('.detail').textContent = e.ok
+        ? (prev ? prev.querySelector('.detail').textContent : '')
+        : String(e.error || 'ошибка');
+      const ms = e.ms != null ? e.ms : e.durationMs;
+      el.querySelector('.ms').textContent = ms == null ? ''
+        : (ms >= 1000 ? (ms / 1000).toFixed(1) + ' с' : Math.round(ms) + ' мс');
       return el;
     }
     const el = document.createElement('div');
@@ -328,6 +377,13 @@
     return el;
   }
 
+  // Самое говорящее из аргументов: адрес, текст, ref — без JSON-шума.
+  function argsText(args) {
+    if (!args || typeof args !== 'object') return '';
+    const v = args.url || args.text || args.query || args.key || args.ref || args.selector || args.action || args.direction;
+    return v != null ? String(v).slice(0, 120) : '';
+  }
+
   function shortArgs(args) {
     if (args == null) return '';
     let text = typeof args === 'string' ? args : JSON.stringify(args);
@@ -344,6 +400,21 @@
     $('onboarding').classList.toggle('hidden', !showOnboarding);
   }
 
+  const SITES = {
+    'chatgpt.com': 'ChatGPT', 'chat.openai.com': 'ChatGPT', 'claude.ai': 'Claude', 'gemini.google.com': 'Gemini',
+    'aistudio.google.com': 'AI Studio', 'chat.deepseek.com': 'DeepSeek', 'chat.qwen.ai': 'Qwen', 'grok.com': 'Grok',
+    'copilot.microsoft.com': 'Copilot', 'www.perplexity.ai': 'Perplexity', 'chat.mistral.ai': 'Mistral',
+    'kimi.ai': 'Kimi', 'www.kimi.ai': 'Kimi', 'chat.z.ai': 'GLM', 'arena.ai': 'Arena', 'poe.com': 'Poe', 't3.chat': 'T3 Chat'
+  };
+  function siteLabel(t) {
+    let host = '';
+    try { host = new URL(t.url).hostname; } catch { /* chrome:// и т.п. */ }
+    const site = SITES[host] || host.replace(/^www\./, '');
+    const title = (t.title || '').slice(0, 40);
+    if (site && title && !title.toLowerCase().includes(site.toLowerCase())) return site + ' — ' + title;
+    return title || site || t.url;
+  }
+
   function fillSelect(sel, tabs, emptyLabel) {
     if (!sel) return;
     const prev = Number(sel.value) || null;
@@ -358,10 +429,13 @@
     for (const t of tabs) {
       const opt = document.createElement('option');
       opt.value = String(t.tabId);
-      opt.textContent = t.title || t.url;
+      opt.textContent = siteLabel(t);
       sel.appendChild(opt);
     }
-    const want = tabs.find((t) => t.tabId === prev) || tabs[0];
+    // Как Claude in Chrome: агент следует за текущей вкладкой, пока вы сами
+    // не выбрали другую в списке.
+    const want = (sel.dataset.manual && tabs.find((t) => t.tabId === prev))
+      || tabs.find((t) => t.active) || tabs.find((t) => t.tabId === prev) || tabs[0];
     sel.value = String(want.tabId);
   }
 
@@ -398,28 +472,18 @@
     if (document.activeElement !== $('blockedHosts')) {
       $('blockedHosts').value = (s.settings.blockedHosts || []).join('\n');
     }
-    if (document.activeElement !== $('bridgeUrl')) {
-      $('bridgeUrl').value = ctx.bridgeUrl || '';
-    }
-    if (document.activeElement !== $('token')) {
-      $('token').value = ctx.token || '';
-    }
     $('btnPause').textContent = s.paused ? '▶' : '⏸';
     $('btnPause').title = s.paused ? 'Возобновить агента' : 'Остановить агента';
     const status = $('cdpHint');
     status.textContent = s.cdp
       ? 'Отладка страниц включена.'
       : 'Отладка страниц (CDP) даёт настоящие события мыши и клавиатуры, полные скриншоты и обход CSP. Chrome покажет предупреждение о подключении отладчика.';
-    status.style.color = s.cdp ? '#1f9d63' : '';
+    status.style.color = s.cdp ? 'var(--ok)' : '';
     if (s.version) $('version').textContent = 'v' + s.version;
   }
 
   async function loadLocal() {
-    const data = await chrome.storage.local.get(['bridgeUrl', 'token', 'toolsAllowed']);
-    ctx.bridgeUrl = data.bridgeUrl || '';
-    ctx.token = data.token || '';
-    if (ctx.bridgeUrl) $('bridgeUrl').value = ctx.bridgeUrl;
-    if (ctx.token) $('token').value = ctx.token;
+    const data = await chrome.storage.local.get(['toolsAllowed']);
     const allowed = Array.isArray(data.toolsAllowed) ? data.toolsAllowed : null;
     if (allowed && allowed.length) {
       const set = new Set(allowed);
@@ -467,12 +531,8 @@
       return;
     }
     await chrome.storage.local.set({
-      bridgeUrl: $('bridgeUrl').value.trim(),
-      token: $('token').value.trim(),
       toolsAllowed: ctx.state && Array.isArray(ctx.state.activeTools) ? ctx.state.activeTools : null
     });
-    ctx.bridgeUrl = $('bridgeUrl').value.trim();
-    ctx.token = $('token').value.trim();
     $('cdpHint').textContent = 'Сохранено.';
     setTimeout(render, 1200);
   }
@@ -572,7 +632,8 @@
     }
   });
   $('btnRefreshTabs').addEventListener('click', refreshTabs);
-  $('brains').addEventListener('change', () => {});
+  $('brains').addEventListener('change', () => { $('brains').dataset.manual = '1'; });
+  $('targets').addEventListener('change', () => { $('targets').dataset.manual = '1'; });
   $('btnPause').addEventListener('click', async () => {
     const next = !(ctx.state && ctx.state.paused);
     const res = await sendMessage({ type: 'set_settings', patch: { paused: next } });
@@ -593,16 +654,6 @@
         : (res && res.opened ? 'Откройте страницу с кнопкой разрешения.' : 'Отладка не разрешена.');
     } catch (err) {
       $('cdpHint').textContent = 'CDP: ' + errMessage(err);
-    }
-  });
-  $('btnReconnect').addEventListener('click', async () => {
-    try {
-      await chrome.storage.local.set({ bridgeUrl: $('bridgeUrl').value.trim() });
-      ctx.bridgeUrl = $('bridgeUrl').value.trim();
-      const res = await sendMessage({ type: 'reconnect' });
-      $('cdpHint').textContent = res && res.ok ? 'Переподключаюсь…' : 'Не удалось переподключить.';
-    } catch (err) {
-      $('cdpHint').textContent = 'Мост: ' + errMessage(err);
     }
   });
   $('toolName').addEventListener('change', onToolChange);

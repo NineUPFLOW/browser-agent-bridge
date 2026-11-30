@@ -274,3 +274,27 @@ test('a screenshot base64 never floods the chat envelope', () => {
   assert.equal(kept.dataUrl, small.dataUrl, 'a small screenshot must pass through unchanged');
   assert.equal(out.url, 'https://x', 'metadata survives');
 });
+
+test('the protocol prompt waiting in the composer is never taken for an answer', () => {
+  const dom = new JSDOM('<main><div class="input"><div contenteditable="true">'
+    + 'Ты управляешь моим браузером. ```browser-tool {"tool": "read_page", "args": {}} ``` ' + 'правила '.repeat(40)
+    + '</div></div></main>');
+  assert.deepEqual(plain(P.collectToolCalls(dom.window.document)), []);
+});
+
+test('a prompt bubble without user markup is never taken for the answer (Arena)', () => {
+  const dom = new JSDOM('<main><div class="prose">Ты управляешь моим браузером Chrome через расширение Browser Agent. '
+    + '<pre><code class="language-browser-tool">{"tool":"read_page","args":{}}</code></pre> Задача: открой сайт</div></main>');
+  assert.deepEqual(plain(P.collectToolCalls(dom.window.document)), []);
+});
+
+test('the newest answer is the lowest on screen even when the DOM is reversed (Arena)', () => {
+  const dom = new JSDOM('<main><ol style="display:flex;flex-direction:column-reverse">'
+    + '<li><div class="prose" id="new">Новый ответ, достаточно длинный текст. <pre><code class="language-browser-tool">{"tool":"screenshot","args":{}}</code></pre></div></li>'
+    + '<li><div class="prose" id="old">Старый ответ, достаточно длинный текст. <pre><code class="language-browser-tool">{"tool":"tabs_create","args":{}}</code></pre></div></li>'
+    + '</ol></main>');
+  const doc = dom.window.document;
+  const pos = { new: 400, old: 200 };
+  for (const id of ['new', 'old']) doc.getElementById(id).getBoundingClientRect = () => ({ bottom: pos[id], top: 0, left: 0, right: 0, width: 1, height: 1 });
+  assert.deepEqual(plain(P.collectToolCalls(doc)).map((c) => c.tool), ['screenshot']);
+});

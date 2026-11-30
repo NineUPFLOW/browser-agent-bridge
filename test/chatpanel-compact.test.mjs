@@ -97,20 +97,20 @@ function domWith(blocksHtml) {
 
 const longBody = (label) => label + '\n' + JSON.stringify({ tool: 'read_page', ok: true, result: { text: 'x'.repeat(2000) } });
 
-test('a tall protocol block folds into a chip and unfolds on click', () => {
+test('a protocol block hides behind a chip and shows again on click', () => {
   const doc = domWith('<pre><code class="language-browser-result">' + longBody('') + '</code></pre>');
   const pre = doc.querySelector('pre');
   const res = C.sweep(doc);
   assert.equal(res.folded, 1);
   assert.equal(pre.getAttribute('data-ba-chip'), 'folded');
-  assert.match(pre.style.maxHeight, /340px/);
+  assert.equal(pre.style.display, 'none');
   const btn = doc.querySelector('button[data-ba-chip-btn]');
-  assert.ok(btn, 'a toggle appears next to the block');
-  assert.match(btn.textContent, /развернуть/);
+  assert.ok(btn, 'a chip appears in place of the block');
+  assert.match(btn.textContent, /Результат: read_page/);
   btn.click();
   assert.equal(pre.getAttribute('data-ba-chip'), 'open');
-  assert.equal(pre.style.maxHeight, '');
-  assert.match(btn.textContent, /свернуть/);
+  assert.equal(pre.style.display, '');
+  assert.match(btn.textContent, /скрыть/);
   btn.click();
   assert.equal(pre.getAttribute('data-ba-chip'), 'folded');
 });
@@ -130,34 +130,88 @@ test('someone else’s code block is never folded', () => {
   assert.ok(!doc.querySelector('button[data-ba-chip-btn]'));
 });
 
-test('a short protocol block stays open', () => {
-  const doc = domWith('<pre><code class="language-browser-result">{"tool":"status","ok":true}</code></pre>');
-  const res = C.sweep(doc);
-  assert.equal(res.folded, 0);
+test('a tool call becomes a chip that names the steps in plain words', () => {
+  const doc = domWith('<pre><code class="language-browser-tool">{"tool":"navigate","args":{"url":"https://a"}}\n{"tool":"read_page","args":{}}</code></pre>');
+  C.sweep(doc);
+  assert.match(doc.querySelector('button[data-ba-chip-btn]').textContent, /Перехожу → Читаю страницу/);
 });
 
-test('the fuse undoes a crowd fold — the chat never goes half-blind', () => {
+test('the protocol prompt bubble folds into «подключён» and opens on click', () => {
+  const doc = domWith('<div data-message-author-role="user"><div class="bubble">Ты управляешь моим браузером Chrome через расширение Browser Agent.'
+    + '<pre><code class="language-browser-tool">{"tool":"read_page","args":{}}</code></pre></div></div>');
+  C.setEnabled(true, doc);
+  C.sweep(doc);
+  const turn = doc.querySelector('[data-message-author-role="user"]');
+  const btn = turn.querySelector(':scope > button[data-ba-chip-btn]');
+  assert.match(btn.textContent, /подключён/);
+  assert.equal(turn.querySelector('.bubble').style.display, 'none');
+  assert.equal(doc.querySelectorAll('button[data-ba-chip-btn]').length, 1, 'the example inside gets no chip of its own');
+  btn.click();
+  assert.equal(turn.querySelector('.bubble').style.display, '');
+});
+
+test('the fuse undoes a crowd of hidden bubbles — the chat never goes half-blind', () => {
   const many = Array.from({ length: C.FUSE_MAX + 2 }, () =>
-    '<pre><code class="language-browser-tool">' + longBody('') + '</code></pre>').join('');
+    '<div data-message-author-role="user"><p>расширение Browser Agent</p></div>').join('');
   const doc = domWith(many);
+  C.setEnabled(true, doc);
   const res = C.sweep(doc);
   assert.equal(res.fused, true);
   assert.equal(res.folded, 0, 'the fuse re-opened everything');
-  assert.equal(doc.querySelectorAll('pre[data-ba-chip]').length, 0);
+  assert.equal(doc.querySelectorAll('[data-ba-turn]').length, 0);
   assert.equal(doc.querySelectorAll('button[data-ba-chip-btn]').length, 0);
-  // Once fused, sweeping stays off until re-enabled.
-  assert.equal(C.sweep(doc).folded, 0);
+  assert.equal(C.sweep(doc).folded, 0, 'once fused, sweeping stays off until re-enabled');
   C.setEnabled(true, doc);
   assert.equal(C.isFused(), false);
 });
 
+test('a result the chat shows as plain text in the user bubble folds too (Gemini)', () => {
+  const doc = domWith('<user-query><p>```browser-result {"tool":"tabs_create","ok":true,"result":{"tabId":1}} {"tool":"read_page","ok":false,"error":"x"} ```</p></user-query>');
+  C.setEnabled(true, doc);
+  C.sweep(doc);
+  const btn = doc.querySelector('user-query > button[data-ba-chip-btn]');
+  assert.ok(btn);
+  assert.match(btn.textContent, /✗ Результат: tabs_create, read_page/);
+  assert.equal(doc.querySelector('user-query p').style.display, 'none');
+});
+
+test('a bare {"tool"} block without a language label folds (Gemini «Фрагмент кода»)', () => {
+  const doc = domWith('<model-response><pre><code>{"tool": "tabs_create", "args": {"url": "https://a"}}</code></pre></model-response>');
+  C.setEnabled(true, doc);
+  assert.equal(C.sweep(doc).folded, 1);
+  assert.match(doc.querySelector('button[data-ba-chip-btn]').textContent, /Открываю вкладку/);
+});
+
+test('a prompt bubble with no user-turn markup is still found by its text (Arena)', () => {
+  const doc = domWith('<ol><li><div class="bubble"><p>Ты управляешь моим браузером Chrome через расширение Browser Agent.</p>'
+    + '<p>Доступные инструменты: read_page</p><p>Задача: открой example.com</p></div></li></ol>'
+    + '<textarea>Ты управляешь моим браузером — черновик в поле ввода</textarea>');
+  C.setEnabled(true, doc);
+  C.sweep(doc);
+  const btn = doc.querySelector('button[data-ba-chip-btn]');
+  assert.ok(btn, 'the bubble got a chip');
+  assert.match(btn.textContent, /подключён · открой example.com/);
+  assert.equal(doc.querySelectorAll('button[data-ba-chip-btn]').length, 1, 'the composer draft is never touched');
+});
+
+test('a block that holds the chat input is never hidden (Arena bug)', () => {
+  const doc = domWith('<div class="page"><div class="msg">Ты управляешь моим браузером Chrome через расширение Browser Agent.</div>'
+    + '<div class="composer"><textarea></textarea></div><p>Задача: открой сайт</p></div>');
+  C.setEnabled(true, doc);
+  C.sweep(doc);
+  assert.equal(doc.querySelector('.page').style.display, '');
+  assert.equal(doc.querySelector('.composer').style.display, '', 'the composer stays visible');
+});
+
 test('disabling the chips unfolds everything', () => {
   const doc = domWith('<pre><code class="language-browser-result">' + longBody('') + '</code></pre>');
+  C.setEnabled(true, doc);
   C.sweep(doc);
   assert.equal(doc.querySelectorAll('pre[data-ba-chip]').length, 1);
   C.setEnabled(false, doc);
   assert.equal(doc.querySelectorAll('pre[data-ba-chip]').length, 0);
   assert.equal(doc.querySelectorAll('button[data-ba-chip-btn]').length, 0);
+  assert.equal(doc.querySelector('pre').style.display, '');
   C.setEnabled(true, doc); // leave the module on for the tests that follow
 });
 
@@ -165,19 +219,18 @@ test('a user-opened block is respected by later sweeps', () => {
   const doc = domWith('<pre><code class="language-browser-result">' + longBody('') + '</code></pre>');
   C.setEnabled(true, doc);
   C.sweep(doc);
-  const btn = doc.querySelector('button[data-ba-chip-btn]');
-  btn.click(); // unfold
+  doc.querySelector('button[data-ba-chip-btn]').click(); // unfold
   C.sweep(doc);
   assert.equal(doc.querySelector('pre').getAttribute('data-ba-chip'), 'open', 'not re-folded');
 });
 
 test('a rendered block with the label in a header folds too', () => {
   const doc = domWith('<pre><div class="header"><span>browser-tool</span></div>'
-    + '<div><code>' + longBody('') + '</code></div></pre>');
+    + '<div><code>{"tool":"click","args":{"ref":"ref_2"}}</code></div></pre>');
   C.setEnabled(true, doc);
   const res = C.sweep(doc);
   assert.equal(res.folded, 1);
-  assert.match(doc.querySelector('button[data-ba-chip-btn]').textContent, /browser-tool/);
+  assert.match(doc.querySelector('button[data-ba-chip-btn]').textContent, /Нажимаю/);
 });
 
 /* --------------------------------------------- output compression (Batch 1) */

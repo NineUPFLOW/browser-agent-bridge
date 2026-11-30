@@ -1294,3 +1294,96 @@ test('a recorded workflow cannot contain meta tools', async () => {
   }, 'wr-m1');
   assert.equal(bad.ok, false);
 });
+
+/* ------------------------------- chat → work tab, Claude-in-Chrome style */
+
+function attachChatPort(worker, chatTabId) {
+  const messages = [];
+  let onMessage = null;
+  const port = {
+    name: 'panel',
+    sender: { tab: { id: chatTabId } },
+    postMessage: (m) => messages.push(m),
+    onDisconnect: { addListener: () => {} },
+    onMessage: { addListener: (fn) => { onMessage = fn; } }
+  };
+  worker.listeners.connect[0](port);
+  let n = 0;
+  return async (name, args = {}) => {
+    const requestId = 'chat-' + (n += 1);
+    onMessage({ type: 'run_tool', requestId, name, args });
+    return waitFor(() => messages.find((m) => m.type === 'tool_result' && m.requestId === requestId));
+  };
+}
+
+test('tabs_create from a chat opens beside the chat in parallel view by default', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const call = attachChatPort(worker, TAB.id);
+  const res = await call('tabs_create', { url: 'https://example.com/', wait: 'none' });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.result.split, true);
+  const created = worker.calls.find((c) => c.api === 'tabs.create');
+  assert.equal(created.opts.splitWithTabId, TAB.id, 'split with the chat tab');
+});
+
+test('split:false from a chat still opens a plain tab', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const call = attachChatPort(worker, TAB.id);
+  await call('tabs_create', { url: 'https://example.com/', wait: 'none', split: false });
+  const created = worker.calls.find((c) => c.api === 'tabs.create');
+  assert.equal(created.opts.splitWithTabId, undefined);
+});
+
+test('a page tool from a chat without a work tab never acts on the chat itself', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const call = attachChatPort(worker, TAB.id);
+  const res = await call('click', { ref: 'ref_1' });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.code, 'NO_WORK_TAB');
+  assert.match(res.error.message, /tabs_create/);
+});
+
+test('navigate from a chat without a work tab opens the page beside the chat', async () => {
+  const worker = await bootedWorker({ settings: { mode: 'auto' } });
+  const call = attachChatPort(worker, TAB.id);
+  const res = await call('navigate', { url: 'https://example.com/', wait: 'none' });
+  assert.equal(res.ok, true);
+  const created = worker.calls.find((c) => c.api === 'tabs.create');
+  assert.ok(created, 'a new tab, not the chat navigated away');
+  assert.equal(created.opts.splitWithTabId, TAB.id);
+  assert.ok(!worker.calls.some((c) => c.api === 'tabs.update' && c.id === TAB.id && c.props && c.props.url),
+    'the chat tab is never navigated');
+});
+
+test('after tabs_create, calls without tabId go to the work tab', async () => {
+  const WORK = { ...TAB, id: 8, url: 'https://example.com/' };
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, tabList: [TAB, WORK] });
+  const call = attachChatPort(worker, TAB.id);
+  await call('tabs_create', { url: 'https://example.com/', wait: 'none' });
+  await call('tabs_select', {});
+  const sel = worker.calls.filter((c) => c.api === 'tabs.update' && c.props && c.props.active).at(-1);
+  assert.equal(sel.id, TAB.id, 'tabs_select without tabId is left alone (tab-free tool)');
+  const res = await call('scroll', { direction: 'down' });
+  const acted = worker.calls.filter((c) => c.api === 'tabs.sendMessage' && c.type !== 'OH_BADGE').at(-1);
+  assert.ok(res.ok === true || res.ok === false);
+  assert.equal(acted && acted.tabId, 8, 'scroll was sent to the work tab, not the chat');
+});
+
+test('a chat already in a parallel view loads the page into the pane beside it', async () => {
+  const CHAT = { ...TAB, splitViewId: 7, windowId: 1 };
+  const PANE = { ...TAB, id: 9, url: 'https://old.example/', splitViewId: 7, windowId: 1 };
+  const worker = await bootedWorker({ settings: { mode: 'auto' }, tabList: [CHAT, PANE] });
+  worker.chrome.tabs.get = async (id) => (id === CHAT.id ? CHAT : id === PANE.id ? PANE : Promise.reject(new Error('no tab')));
+  worker.chrome.tabs.create = async (opts) => {
+    worker.calls.push({ api: 'tabs.create', opts });
+    throw new Error('Tab ID 1 is already in a split view.');
+  };
+  const call = attachChatPort(worker, CHAT.id);
+  const res = await call('tabs_create', { url: 'https://example.com/', wait: 'none' });
+  assert.equal(res.ok, true);
+  assert.equal(res.result.tabId, PANE.id);
+  assert.equal(res.result.reused, true);
+  const upd = worker.calls.find((c) => c.api === 'tabs.update' && c.id === PANE.id);
+  assert.equal(upd.props.url, 'https://example.com/');
+});

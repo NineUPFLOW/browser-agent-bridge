@@ -25,7 +25,7 @@ const renderedAnswer = (tool, args) => '<p>Сейчас посмотрю стр�
   + JSON.stringify({ tool, args })
   + '</code></div></pre>';
 
-function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false, toolReply = null }) {
+function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false, toolReply = null, stale = false }) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <main>
       <article data-message-author-role="user">Открой пример</article>
@@ -83,10 +83,23 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false,
   window.setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
   window.clearInterval = () => {};
 
+  // The answer is history until a message is sent: take it out, send, put it back.
+  const answerEl = window.document.getElementById('answer');
+  const answerParent = answerEl.parentNode;
+  answerEl.remove();
   window.eval(parseSrc);
   window.eval(panelSrc);
+  if (!stale) {
+    window.document.querySelector('[data-testid="send-button"]').click();
+  }
+  answerParent.appendChild(answerEl);
 
   const composer = window.document.getElementById('composer');
+  // A real chat empties its composer on send; keep the result for the asserts.
+  window.document.querySelector('[data-testid="send-button"]').addEventListener('click', () => {
+    composer.dataset.sent = composer.value;
+    composer.value = "";
+  });
   const ui = (id) => window.document.querySelector('[data-browser-agent="panel"]').shadowRoot.getElementById(id);
   // One raw watcher interval. The watcher runs an answer only once it saw the
   // same text twice, so `tick` (one settled observation) fires two of these.
@@ -94,10 +107,13 @@ function mount({ answer, state = { ready: true, cdp: true }, deadWorker = false,
     intervals.forEach((entry) => entry.fn());
     await wait(30);
   };
+  // A run ends only after the chat accepted the send (sendWhenReady), so a
+  // settled observation also waits that out.
   const tick = async (times = 1) => {
     for (let i = 0; i < times; i += 1) {
       await rawTick();
       await rawTick();
+      await wait(450);
     }
   };
   // Deliver a worker → content-script message (CHAT_*) and await the answer.
@@ -130,8 +146,8 @@ test('an answer with a tool block runs by itself and the result lands in the com
   assert.ok(run, 'the watcher asked the worker to run the tool');
   assert.equal(run.name, 'read_page');
   assert.deepEqual(JSON.parse(JSON.stringify(run.args)), { filter: 'interactive' });
-  assert.match(composer.value, /```browser-result/);
-  assert.match(composer.value, /read_page/);
+  assert.match(composer.value || composer.dataset.sent, /```browser-result/);
+  assert.match(composer.value || composer.dataset.sent, /read_page/);
 
   dom.window.close();
 });
@@ -186,7 +202,7 @@ test('without the debugger permission the panel offers one button instead of hid
   await wait(30);
 
   assert.match(ui('state').textContent, /нужно разрешение/);
-  assert.equal(ui('permit').className, '', 'the button is visible');
+  assert.ok(!ui('permit').classList.contains('hide'), 'the button is visible');
   ui('permit').click();
   await wait(30);
   assert.ok(sent.some((m) => m.type === 'request_debugger'), 'clicking asks the worker for the permission');
@@ -240,7 +256,7 @@ test('a rendered code block is run even though there are no backticks anywhere',
   const run = sent.find((m) => m.type === 'run_tool');
   assert.ok(run, 'the button found the block that the page renders as a <pre>');
   assert.equal(run.name, 'read_page');
-  assert.match(composer.value, /```browser-result/);
+  assert.match(composer.value || composer.dataset.sent, /```browser-result/);
   assert.ok(!/нет блоков/.test(ui('log').textContent), 'the confusing "no blocks" line is gone');
 
   dom.window.close();
@@ -279,7 +295,7 @@ test('a dead worker says so at once instead of hanging for a minute', async () =
 
   const logText = ui('log').textContent;
   assert.match(logText, /обновите вкладку|F5/, 'the log tells the user what to do');
-  assert.match(logText, /✗ status/, 'the tool reports the failure instead of a fake success');
+  assert.ok(ui('log').querySelector('.step.fail'), 'the tool reports the failure instead of a fake success');
 
   dom.window.close();
 });
@@ -315,8 +331,8 @@ test('CHAT_TASK prepends the protocol prompt once and lands in the composer', as
   const res = await deliver({ type: 'CHAT_TASK', text: 'прочитай корзину', tools: [{ name: 'read_page' }] });
   assert.equal(res.ok, true);
   assert.equal(res.instructed, true, 'first task carries the instruction');
-  assert.match(composer.value, /управляешь моим браузером/);
-  assert.match(composer.value, /прочитай корзину/);
+  assert.match(composer.value || composer.dataset.sent, /управляешь моим браузером/);
+  assert.match(composer.value || composer.dataset.sent, /прочитай корзину/);
 
   dom.window.close();
 });
@@ -329,8 +345,8 @@ test('CHAT_RESULT puts the browser-result block into the composer', async () => 
     results: [{ tool: 'read_page', ok: true, result: { text: 'Корзина: 12 990 ₽' } }]
   });
   assert.equal(res.ok, true);
-  assert.match(composer.value, /```browser-result/);
-  assert.match(composer.value, /Корзина/);
+  assert.match(composer.value || composer.dataset.sent, /```browser-result/);
+  assert.match(composer.value || composer.dataset.sent, /Корзина/);
 
   dom.window.close();
 });
@@ -372,6 +388,13 @@ test('CHAT_MARK makes the watcher skip an answer the panel already ran', async (
 });
 
 const runsOf = (sent) => sent.filter((m) => m.type === 'run_tool');
+
+test('an answer already on screen before any message was sent is never run (reload, old chat)', async () => {
+  const { sent, dom, tick } = mount({ answer: toolAnswer('click', { ref: 'ref_1' }), stale: true });
+  await tick(3);
+  assert.equal(runsOf(sent).length, 0, 'history is not a request');
+  dom.window.close();
+});
 
 test('an answer that is still streaming is not run until it is finished', async () => {
   const { window, sent, dom, tick, rawTick } = mount({ answer: toolAnswer('status', {}) });
@@ -450,8 +473,8 @@ test('a loop of identical calls gets a nudge on the result', async () => {
     answer: '<p>Попробую ещё раз.</p>' + block({ ref: 'ref_9' }) + block({ ref: 'ref_9' }) + block({ ref: 'ref_9' })
   });
   await tick(2);
-  assert.match(composer.value, /Напоминание расширения/, 'the model is told it is looping');
-  assert.match(composer.value, /3 раз/, 'the count is named');
+  assert.match(composer.value || composer.dataset.sent, /Напоминание расширения/, 'the model is told it is looping');
+  assert.match(composer.value || composer.dataset.sent, /3 раз/, 'the count is named');
   dom.window.close();
 });
 
@@ -463,7 +486,7 @@ test('five failures in a row stop the batch instead of hammering the page', asyn
     toolReply: { ok: false, error: { code: 'STALE_REF', message: 'ref_2 протух' } }
   });
   await tick(2);
-  assert.match(composer.value, /Выполнение остановлено расширением/, 'the batch is cut');
-  assert.match(composer.value, /пропущено/, 'the untouched calls are reported as skipped');
+  assert.match(composer.value || composer.dataset.sent, /Выполнение остановлено расширением/, 'the batch is cut');
+  assert.match(composer.value || composer.dataset.sent, /пропущено/, 'the untouched calls are reported as skipped');
   dom.window.close();
 });

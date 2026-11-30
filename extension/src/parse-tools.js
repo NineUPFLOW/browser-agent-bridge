@@ -256,8 +256,18 @@
   // which must never be mistaken for the assistant's answer.
   const USER_TURN = '[data-message-author-role="user"], [data-testid="user-message"], user-query, [data-role="user"]';
 
+  const COMPOSER = 'textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], rich-textarea';
+
   function isUserTurn(el) {
-    try { return !!(el.matches(USER_TURN) || el.querySelector(USER_TURN) || el.closest(USER_TURN)); } catch { return false; }
+    try {
+      if (el.matches(USER_TURN) || el.querySelector(USER_TURN) || el.closest(USER_TURN)) return true;
+      // Sites without turn markup (Arena): our own messages are recognisable by
+      // their text — the protocol prompt and the results we sent — or by the
+      // chip that folded them.
+      if (el.closest('[data-ba-turn]') || el.querySelector('[data-ba-turn]')) return true;
+      const t = String(el.textContent || '');
+      return t.includes('Ты управляешь моим браузером') || /^W*browser-result/.test(t.trim());
+    } catch { return false; }
   }
 
   /** The node of the latest assistant answer and its text, or null. */
@@ -272,17 +282,29 @@
       } catch {
         continue;
       }
+      // The latest answer is the LOWEST one on screen, not the last in the DOM:
+      // Arena renders turns with flex-col-reverse (newest first in the DOM).
+      let best = null;
+      let bestBottom = -Infinity;
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
-        if (isUserTurn(nodes[i])) continue;
-        const text = fencedText(nodes[i]);
-        if (text.length > 30) return { el: nodes[i], text };
+        const el = nodes[i];
+        if (el.isContentEditable || (el.closest && el.closest('textarea, [contenteditable="true"]'))) continue;
+        if (isUserTurn(el)) continue;
+        const text = fencedText(el);
+        if (text.length <= 30) continue;
+        let bottom = 0;
+        try { bottom = el.getBoundingClientRect().bottom || 0; } catch { bottom = 0; }
+        if (!best || bottom > bestBottom) { best = { el, text }; bestBottom = bottom; }
       }
+      if (best) return best;
     }
 
     // Fallback: the last block of text big enough to be a message, ignoring
-    // our own panel and the input box.
+    // our own panel and the input box — the protocol prompt waiting in the
+    // composer carries an example call that must never run (seen live on Gemini).
     const candidates = [...root.querySelectorAll('div, article, section')]
-      .filter((el) => !el.hasAttribute('data-browser-agent') && !el.closest('[data-browser-agent]') && !isUserTurn(el))
+      .filter((el) => !el.hasAttribute('data-browser-agent') && !el.closest('[data-browser-agent]') && !isUserTurn(el)
+        && !el.closest(COMPOSER) && !el.querySelector(COMPOSER))
       .map((el) => ({ el, text: fencedText(el) }))
       .filter((item) => item.text.length > 200);
     return candidates.length ? candidates[candidates.length - 1] : null;
@@ -333,6 +355,7 @@
       '7. Перед покупкой, отправкой формы, письма или удалением спроси меня обычным текстом.',
       '8. Никогда не проси меня ввести пароль, номер карты или код из SMS — это я делаю сам. Оплату, вход в аккаунт и CAPTCHA («подтверди, что ты человек») тоже оставь мне: подготовь всё вокруг и скажи одним предложением, что нужно сделать мне.',
       '9. «Скачивание началось» — это ещё не значит, что файл сохранился: проверь результат и говори честно.',
+      '10. Работай в своей вкладке: начни с tabs_create {"url": …} (или navigate) — она откроется рядом с чатом в параллельном просмотре. Дальше tabId можно не указывать: действия идут в эту вкладку, а не в чат.',
       '',
       'Доступные инструменты:',
       list || [
@@ -589,7 +612,16 @@
     'perplexity.ai': true,
     'chat.mistral.ai': true,
     'all-hands.dev': true,
-    'app.all-hands.dev': true
+    'app.all-hands.dev': true,
+    'arena.ai': true,
+    'chat.qwen.ai': true,
+    'grok.com': true,
+    'kimi.ai': true,
+    'kimi.com': true,
+    'chat.z.ai': true,
+    'aistudio.google.com': true,
+    'poe.com': true,
+    't3.chat': true
   };
 
   function supportsVision(host) {
@@ -632,8 +664,21 @@
     const doc = o.doc || (typeof document !== 'undefined' ? document : null);
     const win = o.win || (typeof window !== 'undefined' ? window : null);
     const input = o.input || findFileInput(doc, o.composer);
-    if (!input) return { ok: false, reason: 'на странице нет file input' };
     if (!files || !files.length) return { ok: false, reason: 'нечего прикреплять' };
+    if (!input) {
+      // Gemini, ChatGPT, Claude: the file input exists only after a menu
+      // click, but every composer accepts a pasted image — paste it.
+      if (!o.composer || !win || !win.DataTransfer || !win.ClipboardEvent) return { ok: false, reason: 'на странице нет file input' };
+      try {
+        const dt = new win.DataTransfer();
+        for (const f of files) dt.items.add(f);
+        o.composer.focus();
+        o.composer.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        return { ok: true, via: 'paste', count: files.length };
+      } catch (err) {
+        return { ok: false, reason: errorText(err) };
+      }
+    }
     try {
       if (win && win.DataTransfer) {
         const dt = new win.DataTransfer();

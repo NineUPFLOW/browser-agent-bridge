@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Browser Agent</title>
   <link rel="stylesheet" href="panel.css" />
 </head>
@@ -9,125 +10,93 @@
   <div class="app">
     <header class="head">
       <div class="brand">
-        <div class="logo" aria-hidden="true">✳</div>
-        <div class="brand-text">
-          <h1>Browser Agent</h1>
-          <div class="status">
-            <span class="dot" id="dot"></span>
-            <span id="statusText" aria-live="polite">Подключаюсь…</span>
-          </div>
-        </div>
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="6"/><path class="arrow" d="M9 7.5l7.5 4-3.2 1.1-1.3 3.4z"/></svg>
+        <h1>Browser Agent</h1>
+        <span class="status" title="Состояние агента">
+          <span class="dot" id="dot"></span>
+          <span id="statusText" aria-live="polite">Подключаюсь…</span>
+        </span>
       </div>
       <div class="head-actions">
-        <button id="btnPause" class="icon-btn" title="Остановить агента">⏸</button>
-        <button id="btnSettings" class="icon-btn" title="Настройки" aria-label="Настройки">⚙</button>
+        <button id="btnPause" class="icon-btn" title="Пауза" aria-label="Пауза">⏸</button>
+        <button id="btnSettings" class="icon-btn" title="Настройки" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
       </div>
     </header>
 
-    <section class="pickers">
-      <label class="picker">
-        <span>Мозг</span>
-        <select id="brains" aria-label="Вкладка чата — где думает ИИ"></select>
-      </label>
-      <label class="picker">
-        <span>Цель</span>
-        <select id="targets" aria-label="Вкладка, которой управляет агент"></select>
-      </label>
-      <button id="btnRefreshTabs" class="icon-btn" title="Обновить список вкладок" aria-label="Обновить список вкладок">↻</button>
-    </section>
-
-    <div id="onboarding" class="card onboard hidden">
-      <h2>Быстрый старт</h2>
-      <ol>
-        <li>Откройте чат (ChatGPT, Claude, Gemini, OpenHands…) в соседней вкладке — он появится в «Мозг».</li>
-        <li>Откройте страницу, которой нужно управлять — она появится в «Цель».</li>
-        <li>Напишите задачу внизу и нажмите <strong>Отправить</strong>.</li>
-      </ol>
-      <p class="muted">Для CLI / MCP: <code>npm run bridge</code> → токен в настройках (⚙).</p>
-    </div>
-
-    <section id="approvals" class="approvals"></section>
-
-    <section class="transcript-card">
-      <div class="card-head">
-        <h2>Диалог</h2>
-        <span id="transcriptMeta" class="muted"></span>
-      </div>
-      <div id="transcript" class="transcript" role="log" aria-live="polite">
-        <div class="empty" id="transcriptEmpty">Задача появится здесь. Опишите, что сделать в браузере — агент сам договорится с чатом и выполнит.</div>
-      </div>
-    </section>
-
-    <section class="composer">
-      <textarea id="composer" rows="3" spellcheck="true" aria-label="Задача агенту"
-        placeholder="Например: найди на странице цену ноутбука и добавь в корзину…"></textarea>
-      <div class="composer-row">
-        <button id="btnStop" class="btn stop hidden">■ Стоп</button>
-        <button id="btnSend" class="btn send">Отправить</button>
-      </div>
-      <div class="hint">Enter — отправить, Shift+Enter — новая строка</div>
-    </section>
-
-    <details id="manual" class="card details">
-      <summary>Ручной вызов инструмента</summary>
-      <div class="row">
-        <select id="toolName" aria-label="Инструмент"></select>
-        <button id="btnRun" class="btn">Выполнить</button>
-      </div>
-      <textarea id="toolArgs" rows="3" spellcheck="false" aria-label="Аргументы JSON"></textarea>
-      <pre id="toolOut" class="out hidden"></pre>
-    </details>
-
-    <section id="settings" class="card hidden">
-      <div class="card-head"><h2>Настройки</h2></div>
-
+    <section id="settings" class="sheet hidden" aria-label="Настройки">
+      <h2>Настройки</h2>
       <label class="field">
-        <span>Адрес моста (WebSocket)</span>
-        <input id="bridgeUrl" type="text" spellcheck="false" placeholder="ws://127.0.0.1:8765/agent" />
-      </label>
-
-      <label class="field">
-        <span>Токен</span>
-        <input id="token" type="text" spellcheck="false" placeholder="из вывода npm run bridge" />
-      </label>
-
-      <label class="field">
-        <span>Режим подтверждения</span>
+        <span>Подтверждение действий</span>
         <select id="mode">
-          <option value="ask">Спрашивать перед каждым действием</option>
-          <option value="auto">Выполнять без спроса</option>
+          <option value="ask">Спрашивать перед действием</option>
+          <option value="auto">Действовать без спроса</option>
         </select>
       </label>
-
-      <label class="check">
-        <input id="allowEval" type="checkbox" />
-        <span>Разрешить выполнение JS на странице (<code>eval</code>)</span>
-      </label>
-
-      <label class="check">
-        <input id="badge" type="checkbox" />
-        <span>Показывать плашку «ИИ управляет вкладкой»</span>
-      </label>
-
+      <label class="check"><input id="allowEval" type="checkbox" /><span>Разрешить выполнение JS на странице</span></label>
+      <label class="check"><input id="badge" type="checkbox" /><span>Показывать на странице, что ей управляет ИИ</span></label>
       <label class="field">
-        <span>Запрещённые хосты (по одному в строке)</span>
+        <span>Запрещённые сайты (по одному в строке)</span>
         <textarea id="blockedHosts" rows="3" spellcheck="false" placeholder="bank.example.com"></textarea>
       </label>
-
+      <details class="adv">
+        <summary>Ручной вызов инструмента</summary>
+        <div class="row">
+          <select id="toolName" aria-label="Инструмент"></select>
+          <button id="btnRun" class="btn ghost">Выполнить</button>
+        </div>
+        <textarea id="toolArgs" rows="3" spellcheck="false" aria-label="Аргументы JSON"></textarea>
+        <pre id="toolOut" class="out hidden"></pre>
+      </details>
       <div class="row">
         <button id="btnSave" class="btn">Сохранить</button>
-        <button id="btnCdp" class="btn ghost">Включить отладку страниц</button>
-        <button id="btnReconnect" class="btn ghost">Переподключить</button>
+        <button id="btnCdp" class="btn ghost">Разрешить управление</button>
       </div>
-      <p class="hint" id="cdpHint">
-        Отладка страниц (CDP) даёт настоящие события мыши и клавиатуры, полные скриншоты и обход CSP.
-        Chrome покажет предупреждение о подключении отладчика.
-      </p>
+      <p class="hint" id="cdpHint">Разрешение отладки даёт настоящие клики и ввод, скриншоты всей страницы и загрузку файлов.</p>
+      <p class="hint"><span id="version"></span> · работает без облака</p>
     </section>
 
-    <footer class="foot">
-      <span id="version"></span>
-      <span class="muted">Работает без облака</span>
+    <main id="transcript" class="transcript" role="log" aria-live="polite">
+      <div class="empty" id="transcriptEmpty">
+        <svg class="hero" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="2.5" width="19" height="19" rx="6"/><path class="arrow" d="M9 7.5l7.5 4-3.2 1.1-1.3 3.4z"/></svg>
+        <h2>Чем помочь на этой странице?</h2>
+        <p>Опишите задачу — ИИ из открытого чата прочитает страницу, нажмёт и заполнит что нужно, а вы видите каждый шаг.</p>
+        <div id="onboarding" class="onboard hidden">
+          Откройте любой ИИ-чат во вкладке — ChatGPT, Claude, Gemini, DeepSeek, Qwen… Он станет «мозгом» агента.
+        </div>
+      </div>
+    </main>
+
+    <section id="approvals" class="approvals" aria-live="assertive"></section>
+
+    <footer class="composer">
+      <div class="meta-row">
+        <span id="transcriptMeta" class="muted"></span>
+      </div>
+      <div class="box">
+        <div class="ctx">
+          <label class="chip" title="Вкладка, с которой работает агент">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+            <select id="targets" aria-label="Вкладка, с которой работает агент"></select>
+          </label>
+          <button id="btnRefreshTabs" class="icon-btn sm" title="Обновить вкладки" aria-label="Обновить вкладки">↻</button>
+        </div>
+        <textarea id="composer" rows="2" spellcheck="true" aria-label="Задача агенту" placeholder="Что сделать на странице?"></textarea>
+        <div class="bar">
+          <label class="model" title="ИИ-чат, который думает за агента">
+            <select id="brains" aria-label="ИИ-чат — мозг агента"></select>
+          </label>
+          <span class="grow"></span>
+          <button id="btnStop" class="round stop hidden" title="Остановить" aria-label="Остановить">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+          </button>
+          <button id="btnSend" class="round send" title="Отправить (Enter)" aria-label="Отправить">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </div>
+      <p class="fine">ИИ может ошибаться. Покупки, вход и оплату агент оставляет вам.</p>
     </footer>
   </div>
   <script src="panel.js"></script>

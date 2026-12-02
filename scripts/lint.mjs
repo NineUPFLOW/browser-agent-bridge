@@ -121,6 +121,10 @@ if (manifest.version !== version) {
 if (serverJson.version !== version) {
   fail('versions', `server.json says ${serverJson.version}, package.json says ${version}`);
 }
+const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+if (lock.version !== version || lock.packages?.['']?.version !== version) {
+  fail('versions', `package-lock.json says ${lock.version}, package.json says ${version}`);
+}
 const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
 if (!new RegExp(`^## ${version.replace(/\./g, '\\.')} `, 'm').test(changelog)) {
   fail('versions', `CHANGELOG.md has no "## ${version}" section`);

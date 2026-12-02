@@ -120,6 +120,8 @@ https://github.com/NineUPFLOW/browser-agent-bridge
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.8.2 | 2026-12-02 | Reproducible archive: the zip timestamp comes from the commit, so anyone can rebuild the release and get the same sha256; server.json metadata corrected; the tool catalog is 48 tools, every one carrying all four MCP annotations. | Draft |
+| 2.8.1 | 2026-12-02 | Every tool carries `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`, and every tool is named in a test, so the catalog cannot drift unnoticed. | Draft |
 | 2.8.0 | 2026-11-30 | Autonomous connect on the first message; bar glued to the chat input; tool calls and results fold into chips; work tab opens in split view beside the chat; redesigned side panel; fixes for Arena (reversed DOM, A/B votes), ProseMirror editors, stale answers on reload, screenshots pasted into chats. | Draft |
 | 2.3.0 | 2026-11-29 | Tool blocks run only once the answer is finished and never twice; only the latest assistant answer is read; results come back whole as valid JSON; pairing is limited to a loopback bridge. | Draft |
 | 2.2.3 | 2026-11-28 | Tool calls are also recognized as naked `{"tool":…}` JSON with no code fence (models that skip fences, chats that render code without `<pre>`); echoed results are never re-executed. | Draft |

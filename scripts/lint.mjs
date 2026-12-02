@@ -107,6 +107,41 @@ for (const doc of REQUIRED_DOCS) {
 }
 checked.push('docs');
 
+/* 5b. One version, one tool count ---------------------------------------- */
+// Four files repeat the version and two repeat the tool count; they drifted
+// before (server.json said 2.7.0 while the package was 2.8.1, the store copy
+// said 39 tools when there were 48). A release is not a release until these
+// agree, so the check runs with the other gates instead of in someone's head.
+const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+const serverJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'server.json'), 'utf8'));
+const version = packageJson.version;
+if (manifest.version !== version) {
+  fail('versions', `manifest.json says ${manifest.version}, package.json says ${version}`);
+}
+if (serverJson.version !== version) {
+  fail('versions', `server.json says ${serverJson.version}, package.json says ${version}`);
+}
+const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+if (!new RegExp(`^## ${version.replace(/\./g, '\\.')} `, 'm').test(changelog)) {
+  fail('versions', `CHANGELOG.md has no "## ${version}" section`);
+}
+if (serverJson.homepage && !serverJson.homepage.includes('NineUPFLOW/browser-agent-bridge')) {
+  fail('versions', `server.json points at ${serverJson.homepage}, not this repository`);
+}
+const toolCount = (() => {
+  const src = fs.readFileSync(path.join(ROOT, 'bridge', 'lib', 'tools.mjs'), 'utf8');
+  return [...src.matchAll(/^\s{4}name: '/gm)].length;
+})();
+if (serverJson.capabilities?.tools?.count !== toolCount) {
+  fail('versions', `server.json advertises ${serverJson.capabilities?.tools?.count} tools, the catalog has ${toolCount}`);
+}
+const store = fs.readFileSync(path.join(ROOT, 'CHROMEWEBSTORE.md'), 'utf8');
+const storeCount = /(\d+) инструмент/.exec(store);
+if (storeCount && Number(storeCount[1]) !== toolCount) {
+  fail('versions', `CHROMEWEBSTORE.md says ${storeCount[1]} tools, the catalog has ${toolCount}`);
+}
+checked.push('versions');
+
 /* 6. Unfinished markers -------------------------------------------------- */
 for (const file of tracked()) {
   if (!/\.(m?js|html|css)$/.test(file) || file.startsWith('test/') || file === 'scripts/lint.mjs') continue;

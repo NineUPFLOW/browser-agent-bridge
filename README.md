@@ -176,8 +176,9 @@ npm run lint        # секреты, манифест, контракт, док
 npm run doctor      # живая проверка: мост, расширение, права
 ```
 
-Релиз: поднять версию в `extension/manifest.json` и `package.json`, запушить тег
-`vX.Y.Z` — GitHub Actions соберёт архив и опубликует релиз.
+Релиз: поднять версию в `extension/manifest.json`, `package.json` и `server.json`
+(совпадение проверяет `npm run lint`), добавить раздел в `CHANGELOG.md`,
+запушить тег `vX.Y.Z` — GitHub Actions соберёт архив и опубликует релиз.
 
 Документация: [ARCHITECTURE.md](ARCHITECTURE.md) · [PROTOCOL.md](PROTOCOL.md) ·
 [API.md](API.md) · [DEVELOPMENT.md](DEVELOPMENT.md) · [TESTING.md](TESTING.md) ·

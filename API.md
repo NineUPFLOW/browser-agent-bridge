@@ -22,6 +22,24 @@ client-facing surfaces.
 `depth`, `format: "markdown"`. All tools accept `tabId` to target a specific
 tab instead of the active one.
 
+### Tool annotations
+
+Every tool carries the four MCP hints, in `tools/list`, in `GET /v1/tools` and in
+the extension's own catalog, so a host can warn before a call without parsing
+descriptions:
+
+| Hint | Meaning here |
+| --- | --- |
+| `readOnlyHint` | touches nothing: reading, listing, screenshots, downloads list |
+| `destructiveHint` | can submit a form, buy, close a tab or run code |
+| `idempotentHint` | repeating it leaves the page where it was |
+| `openWorldHint` | always `true`: the page is whatever the user has open |
+
+Classification lives in `bridge/lib/tools.mjs` as three sets — read-only, safe
+writes (`scroll`, `hover`, `wait_for`, `resize_window`, tab switching, `notify`,
+`page_diff`), destructive. A tool missing from all three fails the test suite,
+so a new tool cannot ship unclassified.
+
 ## SDK
 
 ```js

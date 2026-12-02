@@ -625,6 +625,61 @@ export const TOOL_DEFINITIONS = [
   }
 ];
 
+/**
+ * MCP tool annotations (readOnlyHint/destructiveHint/idempotentHint/openWorldHint).
+ * Hosts use them to warn before a call, and directories such as OpenAI's reject
+ * tools that omit any of the four. Every tool is classified here, once; a test
+ * fails if a tool is missing from all three sets, so a new tool cannot slip in
+ * unclassified.
+ */
+const READ_ONLY = new Set([
+  'status', 'tabs_context', 'tabs_list', 'read_page', 'get_page_text', 'find',
+  'screenshot', 'zoom', 'page_logs', 'read_console_messages',
+  'read_network_requests', 'downloads',
+  'workflow_list', 'schedule_list', 'memory_get'
+]);
+
+// Writes that do not destroy anything: a scroll can be undone, a hover cannot
+// press a button, a tab switch keeps every tab open.
+const SAFE_WRITES = new Set([
+  'tab_activate', 'tabs_select', 'tab_group', 'scroll', 'hover', 'wait_for',
+  'resize_window', 'notify', 'page_diff',
+  // Recording observes; stopping a recording keeps what was captured.
+  'record', 'workflow_record'
+]);
+
+// Everything else can submit a form, buy something, close a tab or run code.
+const DESTRUCTIVE = new Set([
+  'tabs_create', 'tabs_close', 'tab_open', 'tab_close', 'navigate', 'computer',
+  'browser_batch', 'click', 'type', 'form_input', 'press_key', 'select_option',
+  'javascript_tool', 'eval', 'upload_file',
+  // These replace or delete something the user saved, or run saved steps that do.
+  'workflow_save', 'workflow_run', 'workflow_delete',
+  'schedule_add', 'schedule_remove',
+  'memory_set', 'memory_clear'
+]);
+
+// Repeating these leaves the page in the same place; the rest are one-shot.
+const IDEMPOTENT_WRITES = new Set([
+  'tab_activate', 'tabs_select', 'tab_group', 'scroll', 'hover', 'wait_for',
+  'resize_window', 'notify', 'navigate',
+  'workflow_save', 'workflow_delete', 'schedule_remove', 'memory_set', 'memory_clear'
+]);
+
+for (const tool of TOOL_DEFINITIONS) {
+  const readOnly = READ_ONLY.has(tool.name);
+  const safe = SAFE_WRITES.has(tool.name);
+  tool.annotations = {
+    readOnlyHint: readOnly,
+    destructiveHint: !readOnly && !safe,
+    idempotentHint: readOnly || IDEMPOTENT_WRITES.has(tool.name),
+    // A browser tool always talks to whatever the user has open.
+    openWorldHint: true
+  };
+}
+
+export const ANNOTATION_GROUPS = { READ_ONLY, SAFE_WRITES, DESTRUCTIVE, IDEMPOTENT_WRITES };
+
 export const TOOL_NAMES = TOOL_DEFINITIONS.map((t) => t.name);
 
 export function toolByName(name) {

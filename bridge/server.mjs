@@ -356,7 +356,8 @@ async function handleMcp(req, res) {
           tools: TOOL_DEFINITIONS.map((tool) => ({
             name: tool.name,
             description: tool.description,
-            inputSchema: tool.inputSchema || { type: 'object', properties: {} }
+            inputSchema: tool.inputSchema || { type: 'object', properties: {} },
+            annotations: tool.annotations
           }))
         }
       });

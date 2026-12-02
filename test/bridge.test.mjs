@@ -125,6 +125,22 @@ test('tools/list mirrors the shared catalog', async () => {
   });
 });
 
+test('the HTTP catalog carries the four MCP hints for every tool', async () => {
+  await withBridge(async (bridge) => {
+    const res = await api(bridge, '/v1/tools');
+    for (const tool of res.data.tools) {
+      assert.ok(tool.annotations, `${tool.name} lost its annotations on the way out`);
+      for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
+        assert.equal(typeof tool.annotations[hint], 'boolean', `${tool.name}.${hint}`);
+      }
+    }
+    const read = res.data.tools.find((t) => t.name === 'read_page');
+    const click = res.data.tools.find((t) => t.name === 'click');
+    assert.equal(read.annotations.readOnlyHint, true);
+    assert.equal(click.annotations.destructiveHint, true);
+  });
+});
+
 test('calling a tool without an extension fails with 503', async () => {
   await withBridge(async (bridge) => {
     const res = await api(bridge, '/v1/tool', { method: 'POST', body: { name: 'status' } });
@@ -286,6 +302,13 @@ test('MCP handshake, tools/list and tools/call work end-to-end', async () => {
 
       const list = await mcp.call({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
       assert.equal(list.result.tools.length, TOOL_NAMES.length);
+      for (const tool of list.result.tools) {
+        assert.deepEqual(
+          Object.keys(tool.annotations || {}).sort(),
+          ['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint'],
+          `${tool.name} must carry all four hints over MCP`
+        );
+      }
       const readPage = list.result.tools.find((t) => t.name === 'read_page');
       assert.equal(readPage.inputSchema.type, 'object');
 

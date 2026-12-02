@@ -179,7 +179,8 @@ function handle(msg) {
         tools: TOOL_DEFINITIONS.map((t) => ({
           name: t.name,
           description: t.description,
-          inputSchema: t.inputSchema
+          inputSchema: t.inputSchema,
+          annotations: t.annotations
         }))
       });
       return;

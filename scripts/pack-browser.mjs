@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { buildZip } from '../bridge/lib/zip.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -43,8 +44,21 @@ const readme = [
 
 files.push({ name: 'КАК-УСТАНОВИТЬ.txt', data: Buffer.from(readme, 'utf8') });
 
+// The commit time, so rebuilding this commit anywhere gives the same bytes.
+// SOURCE_DATE_EPOCH overrides it, for packagers that pin their own stamp.
+function commitDate() {
+  const epoch = Number(process.env.SOURCE_DATE_EPOCH);
+  if (process.env.SOURCE_DATE_EPOCH && Number.isFinite(epoch)) return new Date(epoch * 1000);
+  try {
+    const iso = execFileSync('git', ['log', '-1', '--format=%cI'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    return iso ? new Date(iso) : null;
+  } catch {
+    return null;
+  }
+}
+
 fs.mkdirSync(OUT_DIR, { recursive: true });
-const data = buildZip(files);
+const data = buildZip(files, { date: commitDate() ?? undefined });
 fs.writeFileSync(OUT, data);
 console.log(`${path.basename(OUT)} — ${files.length} файлов, ${Math.round(data.length / 1024)} КБ`);
 console.log('sha256 ' + (await import('node:crypto')).createHash('sha256').update(data).digest('hex'));

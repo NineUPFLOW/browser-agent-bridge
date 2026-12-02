@@ -1,6 +1,6 @@
 {
   "name": "browser-agent-bridge",
-  "version": "2.8.1",
+  "version": "2.8.2",
   "description": "Chrome MV3 расширение + локальный WebSocket-мост: агент (Claude Code, Codex, OpenCode, кастомные клиенты) управляет вашим Chrome через браузер-инструменты. Контракт браузера-инструмента, параллельный просмотр, workflow и расписания.",
   "homepage": "https://github.com/NineUPFLOW/browser-agent-bridge",
   "keywords": [
@@ -26,7 +26,10 @@
         "project memory"
       ]
     },
-    "protocols": ["browser-tool JSON blocks over chat", "local WebSocket bridge on loopback"],
+    "protocols": [
+      "browser-tool JSON blocks over chat",
+      "local WebSocket bridge on loopback"
+    ],
     "safety": {
       "policy": "per-tool and per-category allow/ask/deny, dangerous actions ask by default",
       "unattended": "scheduled runs skip steps that need confirmation",

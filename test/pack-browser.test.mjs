@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -50,4 +51,20 @@ test('the browser-only zip holds the extension and no local process', async () =
     assert.ok(!name.endsWith('.bat'), 'nothing to double-click');
     assert.ok(!name.endsWith('.ps1'), 'nothing to run in PowerShell');
   }
+});
+
+test('the same commit packs to the same bytes, so SHA256SUMS can be checked', () => {
+  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8')).version;
+  const zipPath = path.join(ROOT, 'dist', `browser-agent-${version}.zip`);
+  const env = { ...process.env };
+  delete env.SOURCE_DATE_EPOCH;
+
+  const pack = (extra = {}) => {
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'pack-browser.mjs')], { cwd: ROOT, env: { ...env, ...extra } });
+    return createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
+  };
+
+  const first = pack();
+  assert.equal(pack(), first, 'two builds of one commit differ — the archive carries the clock');
+  assert.notEqual(pack({ SOURCE_DATE_EPOCH: '1700000000' }), first, 'SOURCE_DATE_EPOCH must pin the timestamp');
 });

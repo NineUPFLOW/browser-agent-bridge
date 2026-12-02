@@ -27,8 +27,18 @@ function dosTime(date) {
   };
 }
 
+/**
+ * Timestamps come from the source, not from the clock, so the same commit packs
+ * to the same bytes: a published SHA256SUMS is then checkable by anyone who
+ * rebuilds it. SOURCE_DATE_EPOCH wins, as in the reproducible-builds convention.
+ */
+function sourceDate() {
+  const epoch = Number(process.env.SOURCE_DATE_EPOCH);
+  return Number.isFinite(epoch) && process.env.SOURCE_DATE_EPOCH ? new Date(epoch * 1000) : new Date();
+}
+
 /** entries: [{name, data, mode?}] — names are relative paths inside the archive. */
-export function buildZip(entries, { date = new Date() } = {}) {
+export function buildZip(entries, { date = sourceDate() } = {}) {
   const stamp = dosTime(date);
   const locals = [];
   const centrals = [];
